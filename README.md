@@ -38,6 +38,10 @@ See [the earlier speech engine comparison](native/BENCHMARK.md) for the measurem
 
 KnobTalk waits for two matching partial predictions, then types stable words. As you continue, it can revise the last eight words of the current speech segment and reconcile them when you pause or stop. It checks the actual text and focus before replacing a suffix. Editors with limited accessibility support may skip corrections. **Rolling corrections** and **Voice edits** have separate tray switches.
 
+## Filter filler words
+
+**Filter filler words** is enabled by default and saved between sessions. Local rules clean each prediction before live typing, rolling corrections and spoken edits. “We, um, we should, uh, go” becomes “We should go”. The filter uses punctuation for ambiguous sounds such as “hmm” and tries to preserve quotes, explicit mentions like “the word um”, and ordinary words like “like”. If recognition misses those cues, the filter can misread your intent. Turn it off from the tray to keep the hesitations Parakeet recognizes. No additional model runs.
+
 ## Switching apps during dictation
 
 The original field remains the destination while you work elsewhere. KnobTalk keeps listening and applies rolling corrections to its in-memory draft. Standard Windows EDIT controls can accept background updates directly when the original control, caret and text still match. Click back into the same field or use Alt-Tab. In supported text boxes KnobTalk can restore a moved insertion point by checking the original text on both sides of the dictation. It never switches apps for you. If verification fails, clear any selection and place the caret immediately after the dictated words.

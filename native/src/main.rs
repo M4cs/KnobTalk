@@ -4,6 +4,7 @@ mod banner;
 mod cpu;
 mod dsp;
 mod edits;
+mod fillers;
 mod gesture;
 mod gpu;
 mod model;

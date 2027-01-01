@@ -342,6 +342,7 @@ impl Engine {
         let mut seg = Segment::default();
         let mut echo = Echo::default();
         let mut words = Words::default();
+        let mut fillers = crate::fillers::Fillers::default();
         let mut d = Draft::default();
         let mut written = String::new();
         let mut first = true;
@@ -380,6 +381,11 @@ impl Engine {
                     done,
                 )? {
                     let editable = flags & EDIT != 0 && self.judge.is_some();
+                    let s = if flags & FILLERS != 0 && !s.contains("<unk>") {
+                        fillers.clean(&s, done)
+                    } else {
+                        s
+                    };
                     if roll {
                         fallback = Some((d.clone(), words.clone(), s.clone(), done, editable));
                     }

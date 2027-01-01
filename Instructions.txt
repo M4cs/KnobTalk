@@ -6,8 +6,8 @@ Click in an editable field and speak after the single recording cue.
   10 seconds after stopping. No need to hold the button.
 
 A compact fluid ring appears near the top center of the active
-display while recording. It reacts to mic volume and frequency bands
-in both modes. Clicks pass through it. The renderer targets 60 FPS.
+display while recording. It reacts to mic volume and frequency bands.
+Clicks pass through it. The renderer targets 60 FPS.
 The ring settles and fades for 0.88 seconds after recording stops.
 Words arrive in small groups. The last words finish when you stop.
 Wait for the last word before manually editing the draft.
@@ -17,6 +17,13 @@ KnobTalk never uses the clipboard. Rolling corrections can revise up to
 eight recent words in the current speech segment, including when you
 pause or stop. Corrections require a matching caret range. Switch
 Rolling corrections off from the tray for append-only recognition.
+
+Filter filler words
+  This tray option starts on and remembers your choice. It removes
+  common English hesitations before typing and counting words for edits.
+  "We, um, we should try" becomes "We should try". Phrases such as
+  "the word um" and "I like this" stay intact. Recognition and punctuation
+  affect the result. Turn it off to keep Parakeet's original filler words.
 
 Switching apps
   Keep speaking while using other apps. The starting field stays the

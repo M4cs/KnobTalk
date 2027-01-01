@@ -159,6 +159,7 @@ fn menu(hwnd: HWND, app: &App) {
             (PAUSE, "Pause dictation"),
             (SOUND, "Recording sound"),
             (FILTER, "Reduce headphone bleed"),
+            (FILLERS, "Filter filler words"),
             (EDIT, "Voice edits"),
             (ROLL, "Rolling corrections"),
             (TURN, "Turn clockwise to send"),
@@ -220,7 +221,7 @@ fn menu(hwnd: HWND, app: &App) {
             0 => {}
             bit => {
                 app.flags.fetch_xor(bit, SeqCst);
-                app.save_dial(bit);
+                app.save_setting(bit);
                 if bit == CALIBRATE && app.flag(CALIBRATE) {
                     app.notify("Calibration armed","Turn clockwise without pressing, then tap to save within 20 seconds. This won't send anything.")
                 }

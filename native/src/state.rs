@@ -23,6 +23,7 @@ pub const CALIBRATE: u32 = 64;
 pub const KEYS: u32 = 128;
 pub const TICKS: u32 = 256;
 pub const SHORT: u32 = 512;
+pub const FILLERS: u32 = 1024;
 pub const SHORT_STEPS: u32 = 10;
 
 pub fn turn_limit(calibration: u32, short: bool) -> u32 {
@@ -115,6 +116,11 @@ impl App {
                     | FILTER
                     | EDIT
                     | ROLL
+                    | if fs::read_to_string("filter-fillers.txt").is_ok_and(|s| s.trim() == "off") {
+                        0
+                    } else {
+                        FILLERS
+                    }
                     | if limit != 0 { TURN } else { 0 }
                     | if limit > SHORT_STEPS
                         && fs::read_to_string("short-turn.txt").is_ok_and(|s| s.trim() == "on")
@@ -149,15 +155,16 @@ impl App {
     pub fn turn_steps(&self) -> u32 {
         turn_limit(self.limit.load(SeqCst), self.flag(SHORT))
     }
-    pub fn save_dial(&self, bit: u32) {
+    pub fn save_setting(&self, bit: u32) {
         let (file, on, off) = match bit {
             KEYS => ("rotation-keys.txt", "F23/F22", "auto"),
             TICKS => ("dial-ticks.txt", "on", "off"),
             SHORT => ("short-turn.txt", "on", "off"),
+            FILLERS => ("filter-fillers.txt", "on", "off"),
             _ => return,
         };
         if fs::write(file, if self.flag(bit) { on } else { off }).is_err() {
-            log("Dial setting could not be saved")
+            log("Tray setting could not be saved")
         }
     }
     pub fn stopped(&self) -> bool {

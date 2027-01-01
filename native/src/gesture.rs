@@ -371,7 +371,7 @@ pub fn poll(app: Arc<App>, tx: Sender<Arc<Take>>) {
                         // two input sources in one confirmation.
                         use_keys = true;
                         app.flags.fetch_or(KEYS, SeqCst);
-                        app.save_dial(KEYS);
+                        app.save_setting(KEYS);
                         dial = None;
                         log("F23/F22 rotation selected");
                     }
@@ -427,7 +427,7 @@ pub fn poll(app: Arc<App>, tx: Sender<Arc<Take>>) {
                 {
                     app.limit.store(steps, SeqCst);
                     if app.flags.fetch_and(!SHORT, SeqCst) & SHORT != 0 {
-                        app.save_dial(SHORT);
+                        app.save_setting(SHORT);
                     }
                     app.flags.fetch_or(TURN, SeqCst);
                     app.notify(
