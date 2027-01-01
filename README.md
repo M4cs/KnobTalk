@@ -40,7 +40,9 @@ KnobTalk waits for two matching partial predictions, then types stable words. As
 
 ## Switching apps during dictation
 
-The original field remains the destination while you work elsewhere. KnobTalk keeps listening and applies rolling corrections to its in-memory draft. Standard Windows EDIT controls can accept background updates directly when the original control, caret and text still match. For other editors, return to the original field with its caret where you left it. Once Windows confirms the field and text, KnobTalk catches up automatically. It never switches apps for you.
+The original field remains the destination while you work elsewhere. KnobTalk keeps listening and applies rolling corrections to its in-memory draft. Standard Windows EDIT controls can accept background updates directly when the original control, caret and text still match. Click back into the same field or use Alt-Tab. In supported text boxes KnobTalk can restore a moved insertion point by checking the original text on both sides of the dictation. It never switches apps for you. If verification fails, clear any selection and place the caret immediately after the dictated words.
+
+Status messages appear as silent, click-through banners near the top of the active display. Left-click or right-click the tray icon to adjust **Recording sound** and **Soft dial ticks** independently.
 
 If you stop while away, KnobTalk holds the latest undelivered draft in memory for up to five minutes. It only retries text insertion. Enter is never scheduled for later. If the destination changes or the text cannot be verified, use **Open held draft for manual copy** in the tray to review the full recording's text. Opening it stops automatic insertion. The review window stays open until closed. **Discard held draft** clears the pending draft. Starting a new take disables automatic insertion of the previous draft. Only one held draft is kept.
 

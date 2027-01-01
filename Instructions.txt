@@ -11,7 +11,9 @@ display while recording. It reacts to mic volume and frequency bands
 in both modes. Clicks pass through it. The renderer targets 60 FPS.
 The ring settles and fades for 0.88 seconds after recording stops.
 Words arrive in small groups. The last words finish when you stop.
-Leave the cursor in place. Wait for the last word before moving or editing.
+Wait for the last word before manually editing the draft.
+KnobTalk shows silent, click-through notices below the ring. Recording
+sound and Soft dial ticks are separate options in the tray menu.
 KnobTalk never uses the clipboard. Rolling corrections can revise up to
 eight recent words in the current speech segment, including when you
 pause or release. Corrections require a matching caret range. Switch
@@ -20,7 +22,10 @@ Rolling corrections off from the tray for append-only recognition.
 Switching apps
   Keep speaking while using other apps. The starting field stays the
   destination. Supported Windows EDIT controls update in the background.
-  For other apps, return to the original field without moving the caret.
+  Click back in the same field or use Alt-Tab. In supported text boxes,
+  KnobTalk can restore the insertion point if the draft is unchanged.
+  If the editor cannot verify the position, click at the end of the
+  dictated words. A selection or a different field can block catch-up.
   Text catches up once the original field and insertion point are verified.
   If you stop while away, the tray holds one draft for up to five minutes.
   Starting a new recording stops automatic insertion of the previous one.

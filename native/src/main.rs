@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod audio;
+mod banner;
 mod cpu;
 mod dsp;
 mod edits;

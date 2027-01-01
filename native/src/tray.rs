@@ -250,6 +250,7 @@ pub fn run(app: &App, event: HANDLE) -> Result<()> {
         let mut closed = None::<std::time::Instant>;
         let mut added = false;
         let mut prior = String::new();
+        let mut banner = None;
         while !app.stopped() && WaitForSingleObject(event, 0) != 0 {
             let title = format!(
                 "KnobTalk  |  {}",
@@ -285,13 +286,21 @@ pub fn run(app: &App, event: HANDLE) -> Result<()> {
                 prior = title;
             }
             if let Some((title, body)) = app.notice.lock().unwrap().take() {
-                fill(&mut icon.szInfoTitle, &title);
-                fill(&mut icon.szInfo, &body);
-                icon.dwInfoFlags = NIIF_INFO;
-                icon.uFlags = NIF_INFO;
-                Shell_NotifyIconW(NIM_MODIFY, &icon);
+                banner = crate::banner::Banner::new(&title, &body).ok();
             }
-            MsgWaitForMultipleObjects(1, &event, 0, 100, QS_ALLINPUT);
+            if let Some(b) = &banner {
+                let held = app.held.lock().unwrap().is_some();
+                if !b.tick(held) {
+                    banner = None;
+                }
+            }
+            MsgWaitForMultipleObjects(
+                1,
+                &event,
+                0,
+                if banner.is_some() { 16 } else { 100 },
+                QS_ALLINPUT,
+            );
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                 if msg.message == RESTORE && msg.hwnd == hwnd {

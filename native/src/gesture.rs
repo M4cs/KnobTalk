@@ -459,6 +459,12 @@ pub fn poll(app: Arc<App>, tx: Sender<Arc<Take>>) {
                 None
             };
             let was_active = b.active.is_some() || b.after.is_some();
+            // A click can change web inputs within a single renderer between words.
+            if let Some(t) = &b.active
+                && down(1)
+            {
+                t.away.store(true, SeqCst);
+            }
             let release = !held && b.pressed;
             let next = b.update(held, focus, now, disabled, steps, limit);
             if release && let Some(d) = &mut dial {

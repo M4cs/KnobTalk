@@ -114,6 +114,8 @@ pub struct Field {
     detached: bool,
     wait_reason: &'static str,
     started_empty: bool,
+    bookmark: Option<Bookmark>,
+    moved: bool,
 }
 impl Field {
     pub fn new(take: &Arc<Take>) -> Result<Self> {
@@ -141,6 +143,9 @@ impl Field {
         let started_empty = bound
             .as_ref()
             .is_some_and(|(_, el)| whole(el, "").unwrap_or(false));
+        let bookmark = bound
+            .as_ref()
+            .and_then(|(_, el)| Bookmark::capture(el).ok());
         Ok(Self {
             take: take.clone(),
             bound,
@@ -150,6 +155,8 @@ impl Field {
             detached: !here || target() != Some(take.target),
             wait_reason: "",
             started_empty,
+            bookmark,
+            moved: false,
         })
     }
     fn same_window(&self) -> bool {
@@ -183,7 +190,7 @@ impl Field {
             Ok(el)
         }
     }
-    fn input(&self, s: &str, key: u16) -> Result<()> {
+    fn input(&self, s: &str, key: u16, attempted: &mut bool) -> Result<()> {
         let mut v = Vec::new();
         for scan in s.encode_utf16().chain((key != 0).then_some(0)) {
             for up in [0, KEYEVENTF_KEYUP] {
@@ -206,7 +213,10 @@ impl Field {
         self.safe()?;
         if key == 13 {
             ensure!(self.take.status() == SEND && !down(13));
+        } else {
+            ensure!(!self.take.away.load(SeqCst));
         }
+        *attempted = true;
         ensure!(
             unsafe { SendInput(v.len() as _, v.as_ptr(), size_of::<INPUT>() as _) }
                 == v.len() as u32
@@ -218,8 +228,7 @@ impl Field {
             return Ok(());
         }
         if let Some(more) = new.strip_prefix(old) {
-            *attempted = true;
-            return self.input(more, 0);
+            return self.input(more, 0, attempted);
         }
         let mut i = old
             .chars()
@@ -236,18 +245,22 @@ impl Field {
         let replacement = &new[i..];
         ensure!(tail.chars().count() <= 2400 && !tail.chars().any(char::is_control));
 
-        // Fail closed on a changed selection, focus loss or incomplete provider
-        // response. Only a missing suffix at a collapsed caret may be retried.
-        *attempted = true;
+        // A focus change before the first mutation can safely be retried.
         if crate::gesture::class(self.take.target.1) == "edit" {
             self.safe()?;
             let n = Native(self.take.target.1);
             let pos = n.matches(expected)?;
             let first = pos - tail.encode_utf16().count();
             self.safe()?;
+            ensure!(!self.take.away.load(SeqCst));
+            *attempted = true;
             n.msg(0xb1, first, pos as isize)?;
             ensure!(n.selection()? == (first, pos));
-            return self.input(replacement, if replacement.is_empty() { 8 } else { 0 });
+            return self.input(
+                replacement,
+                if replacement.is_empty() { 8 } else { 0 },
+                attempted,
+            );
         }
         for wait in [0, 35, 75, 100] {
             sleep(Duration::from_millis(wait));
@@ -260,6 +273,8 @@ impl Field {
                 continue;
             };
             self.focused()?;
+            ensure!(!self.take.away.load(SeqCst));
+            *attempted = true;
             unsafe {
                 span.Select()?;
             }
@@ -273,12 +288,15 @@ impl Field {
                     continue;
                 }
                 ensure!(same(&selected, tail));
-                return self.input(replacement, if replacement.is_empty() { 8 } else { 0 });
+                return self.input(
+                    replacement,
+                    if replacement.is_empty() { 8 } else { 0 },
+                    attempted,
+                );
             }
             bail!("selection timed out")
         }
         self.safe()?;
-        *attempted = false;
         bail!("unconfirmed")
     }
     pub fn submit(&self, s: &str) -> Result<()> {
@@ -290,7 +308,7 @@ impl Field {
             self.safe()?;
             if crate::gesture::class(self.take.target.1) == "edit" {
                 if Native(self.take.target.1).matches(s).is_ok() {
-                    return self.input("", 13);
+                    return self.input("", 13, &mut false);
                 }
                 continue;
             }
@@ -298,7 +316,7 @@ impl Field {
             let r = selection(&el)?;
             ensure!(collapsed(&r)?);
             if before(&r, s)?.is_some() || discord(self.take.target.0) && whole(&el, s)? {
-                return self.input("", 13);
+                return self.input("", 13, &mut false);
             }
         }
         bail!("unconfirmed")
@@ -403,6 +421,8 @@ pub fn native_test() -> Result<()> {
             detached: false,
             wait_reason: "",
             started_empty: false,
+            bookmark: None,
+            moved: false,
         };
         ensure!(field.deliver("", " Blue folder") == Delivery::Applied);
         ensure!(field.deliver(" Blue folder", " Blue folder and red file.") == Delivery::Applied);
@@ -410,8 +430,33 @@ pub fn native_test() -> Result<()> {
         ensure!(n.matches("First and second. Blue folder.")? == 30);
         n.msg(0xb1, 1, 1)?;
         ensure!(field.deliver(" Blue folder.", " More") == Delivery::Waiting);
+        ensure!(
+            field
+                .native
+                .as_ref()
+                .unwrap()
+                .position(&n, " Blue folder.")?
+                == 30
+        );
+        n.msg(0xb1, 1, 2)?;
+        ensure!(
+            field
+                .native
+                .as_ref()
+                .unwrap()
+                .position(&n, " Blue folder.")
+                .is_err()
+        );
         n.msg(0xb1, 30, 30)?;
         n.msg(0xc2, 1, wide(" changed").as_ptr() as _)?;
+        ensure!(
+            field
+                .native
+                .as_ref()
+                .unwrap()
+                .position(&n, " Blue folder.")
+                .is_err()
+        );
         ensure!(field.deliver(" Blue folder.", " More") == Delivery::Waiting);
         ensure!(n.matches("First and second. Blue folder. changed")? == 38);
         field.native = None;
@@ -439,6 +484,70 @@ fn fingerprint<T: std::hash::Hash + ?Sized>(v: &T) -> u64 {
 }
 fn anchor_text(s: &str) -> String {
     normalize(s).replace(['\u{200b}', '\u{feff}'], "")
+}
+// Retain only a position and fingerprints of a bounded editable field.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Bookmark {
+    split: usize,
+    sides: Context,
+}
+impl Bookmark {
+    fn new(left: &str, right: &str) -> Self {
+        Self {
+            split: left.len(),
+            sides: Context(fingerprint(left), fingerprint(right)),
+        }
+    }
+    fn locate(self, value: &str, written: &str) -> Option<usize> {
+        let prefix = value.get(..self.split)?;
+        let suffix = value.get(self.split..)?.strip_prefix(written)?;
+        (Self::new(prefix, suffix) == self).then_some(self.split + written.len())
+    }
+    fn parts(el: &Element, caret: &Range) -> Result<(String, String)> {
+        unsafe {
+            ensure!(el.CurrentControlType()? == UIA_EditControlTypeId && collapsed(caret)?);
+            let pattern: IUIAutomationTextPattern = el.GetCurrentPatternAs(UIA_TextPatternId)?;
+            let left = pattern.DocumentRange()?;
+            let right = left.Clone()?;
+            left.MoveEndpointByRange(
+                TextPatternRangeEndpoint_End,
+                caret,
+                TextPatternRangeEndpoint_Start,
+            )?;
+            right.MoveEndpointByRange(
+                TextPatternRangeEndpoint_Start,
+                caret,
+                TextPatternRangeEndpoint_End,
+            )?;
+            let l = left.GetText(16385)?.to_string();
+            let r = right.GetText(16385)?.to_string();
+            ensure!(l.len() + r.len() <= 16384);
+            Ok((anchor_text(&l), anchor_text(&r)))
+        }
+    }
+    fn capture(el: &Element) -> Result<Self> {
+        let (l, r) = Self::parts(el, &selection(el)?)?;
+        Ok(Self::new(&l, &r))
+    }
+    fn candidate(self, el: &Element, caret: &Range, written: &str) -> Result<Range> {
+        let (l, r) = Self::parts(el, caret)?;
+        let value = format!("{l}{r}");
+        let written = anchor_text(written);
+        let offset = self
+            .locate(&value, &written)
+            .ok_or_else(|| anyhow::anyhow!("draft changed"))?;
+        let delta = value[..offset].chars().count() as i32 - l.chars().count() as i32;
+        ensure!(delta != 0);
+        unsafe {
+            let point = caret.Clone()?;
+            point.Move(TextUnit_Character, delta)?;
+            // UIA character units can differ from Rust characters. Verify the
+            // virtual point before moving the actual selection.
+            let (a, b) = Self::parts(el, &point)?;
+            ensure!(a == value[..offset] && b == value[offset..]);
+            Ok(point)
+        }
+    }
 }
 fn around(left: &str, right: &str, written: &str) -> Option<Context> {
     let left = anchor_text(left);
@@ -480,6 +589,14 @@ impl NativeAnchor {
         Self::check(n, "")
     }
     fn check(n: &Native, written: &str) -> Result<Self> {
+        Self::read(n, written, None)
+    }
+    fn position(&self, n: &Native, written: &str) -> Result<usize> {
+        let end = self.pos + written.encode_utf16().count();
+        ensure!(Self::read(n, written, Some(end))? == *self);
+        Ok(end)
+    }
+    fn read(n: &Native, written: &str, at: Option<usize>) -> Result<Self> {
         use windows_sys::Win32::UI::{
             Input::KeyboardAndMouse::IsWindowEnabled, WindowsAndMessaging::*,
         };
@@ -497,6 +614,7 @@ impl NativeAnchor {
         );
         let (a, b) = n.selection()?;
         ensure!(a == b);
+        let a = at.unwrap_or(a);
         let len = n.msg(WM_GETTEXTLENGTH, 0, 0)?;
         ensure!(len <= 32768 && a <= len);
         let mut buf = vec![0u16; len + 1];
@@ -543,6 +661,31 @@ pub enum Delivery {
     Review,
 }
 impl Field {
+    fn restore(&self, written: &str) -> Result<()> {
+        self.safe()?;
+        if let Some(a) = &self.native {
+            let n = Native(self.take.target.1);
+            let end = a.position(&n, written)?;
+            self.safe()?;
+            n.msg(0xb1, end, end as isize)?;
+        } else {
+            let el = self.focused()?;
+            let caret = selection(&el)?;
+            let mark = self
+                .bookmark
+                .ok_or_else(|| anyhow::anyhow!("no bookmark"))?;
+            let candidate = mark.candidate(&el, &caret, written)?;
+            let current = selection(&self.focused()?)?;
+            unsafe {
+                ensure!(collapsed(&current)? && current.Compare(&caret)?.as_bool());
+                self.safe()?;
+                ensure!(!self.take.away.load(SeqCst));
+                candidate.Select()?;
+            }
+        }
+        log("Restored insertion point in original field");
+        Ok(())
+    }
     fn caret_intact(&self, written: &str) -> bool {
         if let Some(a) = &self.native {
             return a.matches(&Native(self.take.target.1), written);
@@ -616,10 +759,19 @@ impl Field {
             {
                 return Delivery::Waiting;
             }
-            if !self.caret_intact(old) || self.take.away.load(SeqCst) {
+            if !self.caret_intact(old) {
+                if !self.moved && !self.take.away.load(SeqCst) && self.restore(old).is_ok() {
+                    self.moved = true;
+                    self.returning = None;
+                    return Delivery::Waiting;
+                }
+                return self.wait("original caret");
+            }
+            if self.take.away.load(SeqCst) {
                 return self.wait("original caret");
             }
             self.detached = false;
+            self.moved = false;
         }
         let mut attempted = false;
         if self.apply(old, new, &mut attempted).is_ok() {
@@ -630,12 +782,34 @@ impl Field {
             return Delivery::Applied;
         }
         if !attempted {
+            if self.take.away.load(SeqCst)
+                || self.safe().is_err()
+                || (self.bound.is_some() && self.focused().is_err())
+            {
+                self.detached = true;
+                self.returning = None;
+                return self.wait("original editor");
+            }
             return Delivery::RangeMiss;
         }
         // A failed edit can have selected text or delivered some keystrokes.
         // Never replay an ambiguous write automatically.
         Delivery::Review
     }
+}
+#[test]
+fn click_back() {
+    let mark = Bookmark::new("café ", " later");
+    let expected = "café hello";
+    assert_eq!(
+        mark.locate("café hello later", "hello"),
+        Some(expected.len())
+    );
+    assert_eq!(mark.locate("café  later", ""), Some("café ".len()));
+    assert_eq!(mark.locate("café hello later!", "hello"), None);
+    assert_eq!(mark.locate("café hello later", "Hello"), None);
+    assert_eq!(mark.locate("abcdeé", ""), None);
+    assert_eq!(Bookmark::new("", "").locate("hey", "hey"), Some(3));
 }
 #[test]
 fn context_guards() {
