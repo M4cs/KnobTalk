@@ -23,14 +23,14 @@ The app looks for CUDA and cuDNN under Program Files and on PATH. For a custom i
 
 1. Assign **F24** to your knob's press in [Vial](https://get.vial.today/). The rotary assignments can stay as they are. Any device that sends F24 down and up will work.
 2. Wait for the teal waveform in the system tray. Click an editable field.
-3. **Hold** for about a quarter second and speak after the cue. Release to finish. Or **double-tap** to dictate hands-free and **tap once** to finish.
+3. **Hold** for about a quarter second and speak after the cue. Release to finish. Or **double-tap** to dictate hands-free. Tap once to stop, or hold and turn clockwise to send.
 4. Press Escape to cancel pending words. Text already typed stays in place.
 
 Right-click the tray icon to pause, toggle recording sounds, disable playback filtering, switch off spoken edits or quit. Quit releases the model and GPU resources. See [Instructions.txt](Instructions.txt) for timings and troubleshooting.
 
 ## Native Windows app
 
-One Rust process runs WASAPI capture, playback filtering, the OpenGL indicator, BNR1 input, voice editing and Parakeet Ultra. [parakeet-rs](https://github.com/altunenes/parakeet-rs) uses [ONNX Runtime 1.32](https://github.com/microsoft/onnxruntime/releases/tag/v1.32.0) with the encoder on CUDA and the token decoder on the CPU. The private `runtime` directory includes NVIDIA's CUDA 12.8 runtime DLL. Setup extracts this DLL and its license from a pinned NVIDIA archive. Python and Ollama are unnecessary. The app adjusts its own DLL search path without modifying system settings.
+One Rust executable provides the tray app and the speech engine. The tray process handles WASAPI capture, playback filtering, the OpenGL indicator, BNR1 input and voice editing. A temporary second instance runs Parakeet Ultra. It receives audio and returns text over local anonymous pipes. [parakeet-rs](https://github.com/altunenes/parakeet-rs) uses [ONNX Runtime 1.32](https://github.com/microsoft/onnxruntime/releases/tag/v1.32.0) with the encoder on CUDA and the token decoder on the CPU. The private `runtime` directory includes NVIDIA's CUDA 12.8 runtime DLL. Setup extracts this DLL and its license from a pinned NVIDIA archive. Python and Ollama are unnecessary. The app adjusts its own DLL search path without modifying system settings.
 
 See [the earlier speech engine comparison](native/BENCHMARK.md) for the measurements that informed this port.
 
@@ -44,7 +44,7 @@ With F24 on press and volume on rotation, select **Calibrate BNR1 rotation** in 
 
 During a hold, turn clockwise to fill the ring. Turn back to unwind it or release early to leave your draft unsent. **Filling the ring stops recording immediately.** KnobTalk finishes the transcript, checks that it matches the text at the caret, then issues one Enter keypress. A mint check means Windows accepted the keypress. An amber dash means KnobTalk skipped it. The destination decides what Enter does, including sending everything in the field or adding a newline. Avoid shells and other fields where Enter could run a command.
 
-While the feature is active, Windows volume hotkeys are reserved during a hold. Only steps from the BNR1 count toward sending. Normal volume returns on release. Hands-free mode stays tap-to-stop. The tray switches last until restart. Recalibrating changes the saved threshold.
+While the feature is active, Windows volume hotkeys are reserved during a hold. Only steps from the BNR1 count toward sending. Normal volume returns on release. During hands-free dictation, press and hold the knob and turn clockwise to fill the same dial without starting another recording. A quick tap or releasing before the dial fills stops dictation and leaves the draft unsent. The tray switches last until restart. Recalibrating changes the saved threshold.
 
 In Discord desktop, the caret range can cross the message box boundary. If that check fails, KnobTalk can confirm an exact whole-draft match in the same focused, writable Discord textbox with a collapsed selection. This fallback only applies when sending.
 
@@ -64,9 +64,9 @@ Keep the original text and the edit in one recording. Pause briefly after a comm
 
 KnobTalk uses Windows accessibility APIs to check the text at the caret before making an edit. Some applications expose incomplete text or selection information. When verification fails, the edit is skipped. Keep the caret still during dictation and review important text. Switch off spoken edits to dictate command phrases literally.
 
-## Idle GPU memory
+## Idle RAM and GPU memory
 
-After 60 seconds without dictation, KnobTalk drops the model weights and keeps its local CUDA runtime ready. The next hold or double-tap reloads the weights. Speak after the cue as usual. The first text may take a few extra seconds to appear. Audio buffers in memory while Ultra wakes, including for short recordings released before it finishes loading. The microphone and the ring run separately from model loading.
+After 60 seconds without dictation the GPU process exits. Windows releases its CPU and GPU allocations, including the CUDA runtime and model weights. The tray, OpenGL indicator and CPU speech and edit detectors remain available. The next hold or double-tap launches the GPU process again. Speak after the cue as usual. The first text may take a few extra seconds to appear. Audio buffers in memory while Ultra wakes, including for short recordings released before it finishes loading. The microphone and the ring run separately from model loading.
 
 ## What runs locally
 

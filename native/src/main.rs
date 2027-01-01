@@ -4,6 +4,7 @@ mod cpu;
 mod dsp;
 mod edits;
 mod gesture;
+mod gpu;
 mod model;
 mod overlay;
 mod state;
@@ -92,6 +93,9 @@ fn run() -> Result<()> {
         return overlay::preview();
     }
     dlls()?;
+    if env::args().any(|s| s == "--gpu-worker") {
+        return gpu::serve();
+    }
     if test {
         verify::native_test()?;
         overlay::test()?;

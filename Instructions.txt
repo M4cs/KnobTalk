@@ -2,7 +2,8 @@ KnobTalk   /   Binepad BNR1 + NVIDIA Parakeet
 
 Click in an editable field and speak after the single recording cue.
   Hold the knob for 240 ms to talk. Release to finish.
-  Double-tap to talk hands-free. Tap once more to finish.
+  Double-tap to talk hands-free. Tap once more to stop without sending,
+  or press and hold while turning clockwise to send.
   Keep each tap shorter than 240 ms and the gap under 360 ms.
 
 A compact fluid ring appears near the top center of the active
@@ -30,8 +31,11 @@ BNR1 turn to send
   the entire field, including any text already there, or add a newline.
   Avoid command prompts and fields with unintended Enter actions.
   When Turn to send is on, Windows volume hotkeys are reserved during
-  the hold. Rotation outside a hold still controls volume. Hands-free
-  mode uses the normal tap to stop. Tray toggles apply until restart.
+  the hold. Rotation outside a hold still controls volume.
+  During hands-free dictation, press and hold the knob and turn it
+  clockwise until the same dial fills. This continues the original
+  recording. Releasing early stops and keeps the draft unsent.
+  Tray toggles apply until restart.
 
 Spoken edits in English
   While still recording, pause briefly and say "delete the last three
@@ -84,17 +88,18 @@ Escape or a change of foreground window cancels pending text.
 Already typed words stay in place. Both modes stop after five minutes.
 
 Native speech engine
-  KnobTalk.exe handles the microphone, CUDA inference, ring, knob and
-  editing in one process. Check status.log for startup diagnostics.
+  KnobTalk.exe handles the microphone, ring, knob and editing. It runs
+  CUDA inference in a temporary second process from the same executable.
+  Check status.log for startup diagnostics.
   In Discord desktop, sending can also verify the entire draft when
   the caret range is unavailable. It still requires the same focused,
   editable textbox with no selection.
 
-Idle GPU memory
-  Ultra unloads its weights after one minute without dictation.
-  The native app keeps CUDA initialized. Speak after the cue
-  as usual. Audio is buffered in memory during wake-up, which can
-  delay the first words by a few seconds. Quitting frees the runtime.
+Idle RAM and GPU memory
+  After one minute without dictation the speech process exits,
+  freeing Ultra and the CUDA runtime. The tray app stays ready.
+  Speak after the cue as usual. Audio buffers in memory during
+  wake-up, which can delay the first words by a few seconds.
 
 Privacy and compatibility
   A single quick tap never starts the microphone. In hands-free

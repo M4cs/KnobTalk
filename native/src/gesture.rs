@@ -195,6 +195,9 @@ struct Button {
     pressed: bool,
     press: Option<(u64, Target, bool)>,
     arm: Option<(u64, Target)>,
+    // A press during hands-free dictation belongs to the current recording.
+    // Defer stop until release so the same press can turn into confirmation.
+    confirm: Option<u64>,
     active: Option<Arc<Take>>,
 }
 impl Button {
@@ -222,21 +225,34 @@ impl Button {
             }
             self.press = None;
             self.arm = None;
+            self.confirm = None;
             return None;
         }
-        if rising {
-            if let Some(t) = self.active.take() {
-                t.finish(FINISH);
-                self.arm = None;
-                return None;
+        if let Some(t) = &self.active
+            && t.handsfree
+        {
+            if rising {
+                self.confirm = Some(now);
             }
-            if let Some(w) = where_ {
-                let second = self
-                    .arm
-                    .take()
-                    .is_some_and(|(at, prev)| now - at <= 360 && prev == w);
-                self.press = Some((now, w, second))
+            if let Some(at) = self.confirm {
+                let can_turn = t.limit > 0 && limit == t.limit;
+                t.steps.store(if can_turn { steps } else { 0 }, SeqCst);
+                let full = can_turn && now - at >= 240 && steps >= t.limit;
+                if full || falling {
+                    t.finish(if full { SEND } else { FINISH });
+                    self.active = None;
+                    self.confirm = None;
+                    self.arm = None;
+                }
             }
+            return None;
+        }
+        if rising && let Some(w) = where_ {
+            let second = self
+                .arm
+                .take()
+                .is_some_and(|(at, prev)| now - at <= 360 && prev == w);
+            self.press = Some((now, w, second))
         }
         if let Some((at, w, second)) = self.press {
             if held && now - at >= 240 {
@@ -249,7 +265,7 @@ impl Button {
                 self.press = None;
                 if now - at < 240 {
                     if second {
-                        let t = Take::new(w, true, 0);
+                        let t = Take::new(w, true, limit);
                         self.active = Some(t.clone());
                         return Some(t);
                     }
@@ -287,8 +303,8 @@ pub fn poll(app: Arc<App>, tx: Sender<Arc<Take>>) {
         }
         let held = down(0x87);
         let disabled = app.flag(PAUSE) || down(27);
-        if held && !b.pressed && b.active.is_none() && !disabled {
-            calibrate = app.flag(CALIBRATE);
+        if held && !b.pressed && !disabled {
+            calibrate = b.active.is_none() && app.flag(CALIBRATE);
             if app.flag(TURN) || calibrate {
                 dial = Dial::open();
                 if dial.is_none() {
@@ -380,8 +396,7 @@ mod tests {
         assert!(b.update(true, w, 700, false, 80, 57).is_none());
         assert!(b.update(false, w, 800, false, 80, 57).is_none());
     }
-    #[test]
-    fn handsfree() {
+    fn double_tap() -> (Button, Arc<Take>) {
         let mut b = Button::default();
         let w = Some((1, 2));
         for (pressed, t) in [(true, 5), (false, 95), (true, 170)] {
@@ -389,8 +404,52 @@ mod tests {
         }
         let t = b.update(false, w, 255, false, 0, 57).unwrap();
         assert!(t.handsfree);
+        (b, t)
+    }
+    #[test]
+    fn handsfree() {
+        let (mut b, t) = double_tap();
+        let w = Some(t.target);
         b.update(true, w, 500, false, 0, 57);
+        assert_eq!(t.status(), RECORD);
+        b.update(false, w, 580, false, 0, 57);
         assert_eq!(t.status(), FINISH);
+        assert!(b.arm.is_none());
+    }
+    #[test]
+    fn handsfree_turn_uses_original_take_once() {
+        let (mut b, t) = double_tap();
+        let w = Some(t.target);
+        b.update(false, w, 400, false, 57, 57);
+        assert_eq!(t.progress(), 0.);
+        for (time, steps) in [(500, 0), (780, 28), (900, 22), (1200, 56)] {
+            assert!(b.update(true, w, time, false, steps, 57).is_none());
+            assert_eq!(t.status(), RECORD);
+            assert_eq!(t.progress(), steps as f32 / 57.);
+        }
+        assert!(b.update(true, w, 1300, false, 57, 57).is_none());
+        assert_eq!(t.status(), SEND);
+        assert_eq!(t.progress(), 1.);
+        assert!(b.active.is_none());
+        assert!(b.update(true, w, 1600, false, 60, 57).is_none());
+        assert!(b.update(false, w, 1800, false, 60, 57).is_none());
+        assert_eq!(t.status(), SEND);
+        assert!(b.arm.is_none());
+    }
+    #[test]
+    fn handsfree_turn_guards() {
+        for (focus, off, steps, limit, time, expected) in [
+            (true, false, 56, 57, 1000, FINISH),
+            (true, false, 57, 57, 560, FINISH),
+            (true, false, 57, 0, 1000, FINISH),
+            (true, true, 57, 57, 1000, CANCEL),
+            (false, false, 57, 57, 1000, CANCEL),
+        ] {
+            let (mut b, t) = double_tap();
+            b.update(true, Some(t.target), 500, false, 0, limit);
+            b.update(false, focus.then_some(t.target), time, off, steps, limit);
+            assert_eq!(t.status(), expected);
+        }
     }
     #[test]
     fn focus_and_cancel() {

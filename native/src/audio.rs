@@ -1,7 +1,6 @@
-use crate::{cpu::*, dsp::*, edits::*, model, state::*, verify::Field};
+use crate::{cpu::*, dsp::*, edits::*, gpu::Worker, state::*, verify::Field};
 use anyhow::{Result, anyhow, ensure};
 use cpal::{Stream, traits::*};
-use ort::environment::Environment;
 use parakeet_rs::{ParakeetTDT, Transcriber};
 use std::{
     sync::{Arc, atomic::Ordering::SeqCst, mpsc::*},
@@ -210,7 +209,7 @@ impl Segment {
         refs: &[Block],
         echo: &mut Echo,
         vad: &mut Vad,
-        m: &mut ParakeetTDT,
+        m: &mut Worker,
         end: bool,
     ) -> Result<Option<String>> {
         self.last = self.data.len();
@@ -245,22 +244,21 @@ impl Segment {
         if self.level == 0 {
             return Ok(None);
         }
-        let s = decode(m, x, end)?;
+        let s = m.decode(&x, end)?;
         Ok(accept(&s, self.level).then_some(s))
     }
 }
 struct Engine {
-    rt: Environment,
     vad: Vad,
     judge: Option<Judge>,
-    asr: Option<ParakeetTDT>,
+    asr: Option<Worker>,
 }
 impl Engine {
     fn dictate(&mut self, app: &App, t: &Arc<Take>, rx: Receiver<Block>, flags: u32) -> Result<()> {
         let field = Field::new(t)?;
         if self.asr.is_none() {
             let start = Instant::now();
-            self.asr = Some(model::load(&self.rt)?);
+            self.asr = Some(Worker::start()?);
             log(format!("Ultra wake {} ms", start.elapsed().as_millis()));
         }
         let mut refs = Vec::new();
@@ -398,10 +396,9 @@ pub fn run(app: Arc<App>, rx: Receiver<Arc<Take>>) -> Result<()> {
         app.flags.fetch_and(!EDIT, SeqCst);
         app.notify("Voice edits unavailable", "Check the intent model files.")
     }
-    let mut m = model::load(&rt)?;
-    decode(&mut m, vec![0.; 16000], true)?;
+    let mut m = Worker::start()?;
+    m.decode(&vec![0.; 16000], true)?;
     let mut engine = Engine {
-        rt,
         vad,
         judge,
         asr: Some(m),
@@ -427,6 +424,7 @@ pub fn run(app: Arc<App>, rx: Receiver<Arc<Take>>) -> Result<()> {
                 let worker = thread::spawn(move || capture(mic, tx, flags));
                 if engine.dictate(&app, &t, blocks, flags).is_err() {
                     t.finish(CANCEL);
+                    engine.asr = None;
                     log("Recognition or focus error");
                     app.notify(
                         "Recording stopped",
@@ -449,7 +447,7 @@ pub fn run(app: Arc<App>, rx: Receiver<Arc<Take>>) -> Result<()> {
             Err(RecvTimeoutError::Disconnected) => break,
             _ => {
                 if last.elapsed().as_secs() >= 60 && engine.asr.take().is_some() {
-                    log("Ultra weights released");
+                    log("Ultra weights released, CUDA process stopped");
                     app.set("Ready • Ultra sleeping")
                 }
             }
@@ -483,9 +481,9 @@ pub fn test() -> Result<()> {
             cfg.channels()
         ));
     }
-    let mut model = model::load(&rt)?;
+    let mut model = Worker::start()?;
     if !std::path::Path::new("check.wav").exists() {
-        decode(&mut model, vec![0.; 16000], true)?;
+        model.decode(&vec![0.; 16000], true)?;
         log("CUDA warmup passed (no optional test fixture)");
         return Ok(());
     }
@@ -503,9 +501,19 @@ pub fn test() -> Result<()> {
         rate,
     );
     ensure!(vad.evidence(&x)? > 0);
-    let s = decode(&mut model, x, true)?;
+    let s = model.decode(&x, true)?;
     ensure!(!s.trim().is_empty());
     log(format!("Synthetic speech passed, {} characters", s.len()));
+    drop(model);
+    let start = Instant::now();
+    let mut fresh = Worker::start()?;
+    let wake = start.elapsed();
+    ensure!(fresh.decode(&x, true)? == s);
+    log(format!(
+        "GPU restart {} ms, including first result {} ms",
+        wake.as_millis(),
+        start.elapsed().as_millis()
+    ));
     Ok(())
 }
 #[test]
