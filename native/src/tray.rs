@@ -17,13 +17,73 @@ fn fill(dst: &mut [u16], s: &str) {
     }
 }
 const ICON: u32 = WM_APP + 7;
+// Opening a held draft is an explicit handoff to a read-only local window.
+// Keep dictated text out of the window title and never change the clipboard.
+fn review(app: &App) {
+    unsafe {
+        let mut held = app.held.lock().unwrap();
+        let Some(draft) = held.as_deref() else { return };
+        let frame = CreateWindowExW(
+            WS_EX_APPWINDOW,
+            wide("Static").as_ptr(),
+            wide("KnobTalk  •  Review draft").as_ptr(),
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            640,
+            360,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null(),
+        );
+        if frame.is_null() {
+            return;
+        }
+        let mut r = RECT::default();
+        GetClientRect(frame, &mut r);
+        let text = CreateWindowExW(
+            0,
+            wide("Edit").as_ptr(),
+            wide(draft).as_ptr(),
+            WS_CHILD
+                | WS_VISIBLE
+                | WS_VSCROLL
+                | ES_MULTILINE as u32
+                | ES_READONLY as u32
+                | ES_AUTOVSCROLL as u32,
+            0,
+            0,
+            r.right,
+            r.bottom,
+            frame,
+            null_mut(),
+            null_mut(),
+            null(),
+        );
+        if text.is_null() {
+            DestroyWindow(frame);
+            return;
+        }
+        held.take();
+        SendMessageW(text, 0xb1, 0, -1);
+        ShowWindow(frame, SW_SHOWNORMAL);
+        SetForegroundWindow(frame);
+        windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(text);
+    }
+}
 fn menu(hwnd: HWND, app: &App) {
     unsafe {
         let h = CreatePopupMenu();
         if h.is_null() {
             return;
         }
-        let busy = app.current.lock().unwrap().is_some();
+        let busy = app
+            .current
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|t| t.status() == RECORD);
         for (bit, label) in [
             (PAUSE, "Pause dictation"),
             (SOUND, "Recording sound"),
@@ -31,6 +91,8 @@ fn menu(hwnd: HWND, app: &App) {
             (EDIT, "Voice edits"),
             (ROLL, "Rolling corrections"),
             (TURN, "Turn clockwise to send"),
+            (TICKS, "Soft dial ticks"),
+            (KEYS, "Use F23 / F22 rotation"),
             (CALIBRATE, "Calibrate BNR1 rotation"),
         ] {
             let mut style = if app.flag(bit) { MF_CHECKED } else { MF_STRING };
@@ -40,6 +102,11 @@ fn menu(hwnd: HWND, app: &App) {
             AppendMenuW(h, style, bit as _, wide(label).as_ptr());
         }
         AppendMenuW(h, MF_SEPARATOR, 0, null());
+        if app.held.lock().unwrap().is_some() {
+            AppendMenuW(h, 0, 103, wide("Open held draft for manual copy").as_ptr());
+            AppendMenuW(h, 0, 104, wide("Discard held draft").as_ptr());
+            AppendMenuW(h, MF_SEPARATOR, 0, null());
+        }
         AppendMenuW(h, 0, 101, wide("Instructions").as_ptr());
         AppendMenuW(h, 0, 102, wide("Quit KnobTalk").as_ptr());
         let mut pt = POINT::default();
@@ -57,6 +124,10 @@ fn menu(hwnd: HWND, app: &App) {
         DestroyMenu(h);
         PostMessageW(hwnd, WM_NULL, 0, 0);
         match cmd {
+            103 => review(app),
+            104 => {
+                app.held.lock().unwrap().take();
+            }
             102 => app.shutdown(),
             101 => {
                 ShellExecuteW(
@@ -71,8 +142,9 @@ fn menu(hwnd: HWND, app: &App) {
             0 => {}
             bit => {
                 app.flags.fetch_xor(bit, SeqCst);
+                app.save_dial(bit);
                 if bit == CALIBRATE && app.flag(CALIBRATE) {
-                    app.notify("Calibration armed","Hold down the knob, turn clockwise to your desired send distance, then release. This won't send anything.")
+                    app.notify("Calibration armed","Turn clockwise without pressing, then tap to save within 20 seconds. This won't send anything.")
                 }
             }
         }

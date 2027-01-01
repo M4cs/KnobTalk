@@ -20,6 +20,8 @@ pub const ROLL: u32 = 8;
 pub const TURN: u32 = 16;
 pub const PAUSE: u32 = 32;
 pub const CALIBRATE: u32 = 64;
+pub const KEYS: u32 = 128;
+pub const TICKS: u32 = 256;
 
 pub fn log(msg: impl AsRef<str>) {
     let mut t = Default::default();
@@ -53,6 +55,8 @@ pub struct Take {
     pub result: AtomicI8,
     pub meter: Mutex<Vec<f32>>,
     pub mic: AtomicBool,
+    pub away: AtomicBool,
+    pub armed: AtomicBool,
 }
 impl Take {
     pub fn new(target: Target, handsfree: bool, limit: u32) -> Arc<Self> {
@@ -66,6 +70,8 @@ impl Take {
             result: AtomicI8::new(0),
             meter: Mutex::new(Vec::new()),
             mic: AtomicBool::new(false),
+            away: AtomicBool::new(false),
+            armed: AtomicBool::new(false),
         })
     }
     pub fn status(&self) -> u8 {
@@ -85,6 +91,7 @@ pub struct App {
     pub current: Mutex<Option<Arc<Take>>>,
     pub notice: Mutex<Option<(String, String)>>,
     pub status: Mutex<String>,
+    pub held: Mutex<Option<String>>,
 }
 impl App {
     pub fn new() -> Arc<Self> {
@@ -95,18 +102,52 @@ impl App {
             .unwrap_or(0);
         Arc::new(Self {
             quit: AtomicBool::new(false),
-            flags: AtomicU32::new(SOUND | FILTER | EDIT | ROLL | if limit != 0 { TURN } else { 0 }),
+            flags: AtomicU32::new(
+                SOUND
+                    | FILTER
+                    | EDIT
+                    | ROLL
+                    | if limit != 0 { TURN } else { 0 }
+                    | if fs::read_to_string("rotation-keys.txt")
+                        .is_ok_and(|s| s.trim() == "F23/F22")
+                    {
+                        KEYS
+                    } else {
+                        0
+                    }
+                    | if fs::read_to_string("dial-ticks.txt").is_ok_and(|s| s.trim() == "off") {
+                        0
+                    } else {
+                        TICKS
+                    },
+            ),
             limit: AtomicU32::new(limit),
             current: Mutex::new(None),
             notice: Mutex::new(None),
             status: Mutex::new("Warming up".into()),
+            held: Mutex::new(None),
         })
     }
     pub fn flag(&self, bit: u32) -> bool {
         self.flags.load(SeqCst) & bit != 0
     }
+    pub fn save_dial(&self, bit: u32) {
+        let (file, on, off) = match bit {
+            KEYS => ("rotation-keys.txt", "F23/F22", "auto"),
+            TICKS => ("dial-ticks.txt", "on", "off"),
+            _ => return,
+        };
+        if fs::write(file, if self.flag(bit) { on } else { off }).is_err() {
+            log("Dial setting could not be saved")
+        }
+    }
     pub fn stopped(&self) -> bool {
         self.quit.load(SeqCst)
+    }
+    pub fn visible(&self) -> Option<Arc<Take>> {
+        self.current.lock().unwrap().clone().filter(|t| {
+            t.status() != FINISH || t.handsfree || t.limit == 0 || t.steps.load(SeqCst) > 0
+        })
     }
     pub fn set(&self, s: &str) {
         *self.status.lock().unwrap() = s.into();

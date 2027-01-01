@@ -3,7 +3,11 @@ use crate::{
     state::*,
 };
 use anyhow::{Result, bail, ensure};
-use std::{thread::sleep, time::Duration};
+use std::{
+    sync::{Arc, atomic::Ordering::SeqCst},
+    thread::sleep,
+    time::{Duration, Instant},
+};
 use unicode_normalization::UnicodeNormalization;
 use windows::Win32::{System::Com::*, UI::Accessibility::*};
 use windows_sys::Win32::{
@@ -101,22 +105,45 @@ fn whole(el: &Element, s: &str) -> Result<bool> {
             ) == normalize(s))
     }
 }
-pub struct Field<'a> {
-    take: &'a Take,
+pub struct Field {
+    take: Arc<Take>,
     bound: Option<(IUIAutomation, Element)>,
+    native: Option<NativeAnchor>,
+    anchor: Option<Context>,
+    returning: Option<Instant>,
+    detached: bool,
 }
-impl<'a> Field<'a> {
-    pub fn new(take: &'a Take) -> Result<Self> {
+impl Field {
+    pub fn new(take: &Arc<Take>) -> Result<Self> {
+        let here = target() == Some(take.target);
+        let is_native = crate::gesture::class(take.target.1) == "edit";
+        let native = if is_native && here {
+            NativeAnchor::capture(&Native(take.target.1)).ok()
+        } else {
+            None
+        };
         let ui = unsafe {
             CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
         }
         .ok();
         let bound = ui
-            .filter(|_| crate::gesture::class(take.target.1) != "edit")
+            .filter(|_| here && !is_native)
             .and_then(|a| unsafe { a.GetFocusedElement().ok().map(|el| (a, el)) });
-        let f = Self { take, bound };
-        f.safe()?;
-        Ok(f)
+        if let Some((_, el)) = &bound {
+            ensure!(
+                !unsafe { el.CurrentIsPassword() }.is_ok_and(|v| v.as_bool()),
+                "protected field"
+            );
+        }
+        let anchor = bound.as_ref().and_then(|(_, el)| context(el, "").ok());
+        Ok(Self {
+            take: take.clone(),
+            bound,
+            native,
+            anchor,
+            returning: None,
+            detached: !here || target() != Some(take.target),
+        })
     }
     fn safe(&self) -> Result<()> {
         ensure!(
@@ -171,7 +198,7 @@ impl<'a> Field<'a> {
         );
         Ok(())
     }
-    pub fn apply(&self, old: &str, new: &str, attempted: &mut bool) -> Result<()> {
+    fn apply(&self, old: &str, new: &str, attempted: &mut bool) -> Result<()> {
         if old == new {
             return Ok(());
         }
@@ -313,16 +340,31 @@ impl Native {
 pub fn native_test() -> Result<()> {
     unsafe {
         use windows_sys::Win32::UI::WindowsAndMessaging::*;
-        let hwnd = CreateWindowExW(
+        let parent = CreateWindowExW(
             WS_EX_TOOLWINDOW,
-            wide("Edit").as_ptr(),
-            wide("First and second.").as_ptr(),
+            wide("Static").as_ptr(),
+            std::ptr::null(),
             WS_POPUP,
             0,
             0,
+            640,
             100,
-            20,
             std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        );
+        ensure!(!parent.is_null());
+        let hwnd = CreateWindowExW(
+            0,
+            wide("Edit").as_ptr(),
+            wide("First and second.").as_ptr(),
+            WS_CHILD | ES_AUTOHSCROLL as u32,
+            0,
+            0,
+            600,
+            20,
+            parent,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             std::ptr::null(),
@@ -333,7 +375,238 @@ pub fn native_test() -> Result<()> {
         ensure!(n.matches("second.")? == 17 && n.matches("wrong.").is_err());
         n.msg(0xb1, 10, 17)?;
         ensure!(n.matches("second.").is_err() && n.selection()? == (10, 17));
-        DestroyWindow(hwnd);
+        // Use only this hidden EDIT, with another window in the foreground.
+        n.msg(0xb1, 17, 17)?;
+        let native = NativeAnchor::capture(&n)?;
+        let take = Take::new((parent as _, hwnd as _), true, 29);
+        let mut field = Field {
+            take: take.clone(),
+            bound: None,
+            native: Some(native),
+            anchor: None,
+            returning: None,
+            detached: false,
+        };
+        ensure!(field.deliver("", " Blue folder") == Delivery::Applied);
+        ensure!(field.deliver(" Blue folder", " Blue folder and red file.") == Delivery::Applied);
+        ensure!(field.deliver(" Blue folder and red file.", " Blue folder.") == Delivery::Applied);
+        ensure!(n.matches("First and second. Blue folder.")? == 30);
+        n.msg(0xb1, 1, 1)?;
+        ensure!(field.deliver(" Blue folder.", " More") == Delivery::Waiting);
+        n.msg(0xb1, 30, 30)?;
+        n.msg(0xc2, 1, wide(" changed").as_ptr() as _)?;
+        ensure!(field.deliver(" Blue folder.", " More") == Delivery::Waiting);
+        ensure!(n.matches("First and second. Blue folder. changed")? == 38);
+        field.native = None;
+        ensure!(field.deliver("", "must stay pending") == Delivery::Waiting);
+        ensure!(field.submit("changed").is_err());
+        log("Hidden background edit, correction and focus guards passed");
+        DestroyWindow(parent);
         Ok(())
     }
+}
+#[test]
+fn hidden_native_background() {
+    native_test().unwrap();
+}
+
+// Fingerprint just enough surrounding text to recognize the insertion point.
+// No original editor content is persisted or put on the clipboard.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Context(u64, u64);
+fn fingerprint<T: std::hash::Hash + ?Sized>(v: &T) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut h = DefaultHasher::new();
+    v.hash(&mut h);
+    h.finish()
+}
+fn anchor_text(s: &str) -> String {
+    normalize(s).replace(['\u{200b}', '\u{feff}'], "")
+}
+fn around(left: &str, right: &str, written: &str) -> Option<Context> {
+    let left = anchor_text(left);
+    let written = anchor_text(written);
+    let cut = left.len().checked_sub(written.len())?;
+    if !left.is_char_boundary(cut) || !same(&left[cut..], &written) {
+        return None;
+    }
+    let pre: String = left[..cut].chars().rev().take(32).collect();
+    let post: String = anchor_text(right).chars().take(32).collect();
+    Some(Context(fingerprint(&pre), fingerprint(&post)))
+}
+fn context(el: &Element, written: &str) -> Result<Context> {
+    unsafe {
+        let caret = selection(el)?;
+        ensure!(collapsed(&caret)?);
+        let l = caret.Clone()?;
+        let r = caret.Clone()?;
+        let n = written.encode_utf16().count() as i32 + 48;
+        l.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -n)?;
+        r.MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, 48)?;
+        let left = l.GetText(n * 2 + 2)?.to_string();
+        let right = r.GetText(98)?.to_string();
+        around(&left, &right, written).ok_or_else(|| anyhow::anyhow!("caret changed"))
+    }
+}
+
+// Never use SendInput for background writes. Standard EDIT controls support
+// addressing the original HWND directly. Require the same owner, caret and
+// entire surrounding document before each change.
+#[derive(Debug, PartialEq, Eq)]
+struct NativeAnchor {
+    owner: (u32, u32),
+    pos: usize,
+    context: Context,
+}
+impl NativeAnchor {
+    fn capture(n: &Native) -> Result<Self> {
+        Self::check(n, "")
+    }
+    fn check(n: &Native, written: &str) -> Result<Self> {
+        use windows_sys::Win32::UI::{
+            Input::KeyboardAndMouse::IsWindowEnabled, WindowsAndMessaging::*,
+        };
+        let h = n.0 as _;
+        ensure!(crate::gesture::class(n.0) == "edit");
+        let mut pid = 0;
+        let tid = unsafe { GetWindowThreadProcessId(h, &mut pid) };
+        let style = unsafe { GetWindowLongW(h, GWL_STYLE) } as u32;
+        ensure!(
+            tid != 0
+                && pid != 0
+                && style & WS_CHILD != 0
+                && style & 0x820 == 0
+                && unsafe { IsWindowEnabled(h) } != 0
+        );
+        let (a, b) = n.selection()?;
+        ensure!(a == b);
+        let len = n.msg(WM_GETTEXTLENGTH, 0, 0)?;
+        ensure!(len <= 32768 && a <= len);
+        let mut buf = vec![0u16; len + 1];
+        ensure!(n.msg(WM_GETTEXT, len + 1, buf.as_mut_ptr() as _)? == len);
+        let old: Vec<_> = written.encode_utf16().collect();
+        ensure!(buf[..a].ends_with(&old));
+        let pos = a - old.len();
+        Ok(Self {
+            owner: (pid, tid),
+            pos,
+            context: Context(fingerprint(&buf[..pos]), fingerprint(&buf[a..len])),
+        })
+    }
+    fn matches(&self, n: &Native, old: &str) -> bool {
+        Self::check(n, old).is_ok_and(|got| got == *self)
+    }
+    fn write(&self, n: &Native, old: &str, new: &str) -> Result<()> {
+        ensure!(self.matches(n, old));
+        let end = self.pos + old.encode_utf16().count();
+        let keep = old
+            .chars()
+            .zip(new.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a.len_utf8())
+            .sum::<usize>();
+        let first = self.pos + old[..keep].encode_utf16().count();
+        let extra = wide(&new[keep..]);
+        ensure!(n.selection()? == (end, end));
+        if end != first {
+            n.msg(0xb1, first, end as isize)?;
+            ensure!(n.selection()? == (first, end));
+        }
+        n.msg(0xc2, 1, extra.as_ptr() as isize)?; // EM_REPLACESEL, undoable
+        ensure!(self.matches(n, new));
+        Ok(())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Delivery {
+    Applied,
+    Waiting,
+    RangeMiss,
+    Review,
+}
+impl Field {
+    fn caret_intact(&self, written: &str) -> bool {
+        if let Some(a) = &self.native {
+            return a.matches(&Native(self.take.target.1), written);
+        }
+        let Ok(el) = self.focused() else { return false };
+        if let Some(saved) = self.anchor {
+            return context(&el, written).is_ok_and(|now| now == saved);
+        }
+        // Some Chromium controls expose no initial range. Never guess where
+        // to append in an empty or changed field in that case.
+        !written.is_empty()
+            && selection(&el).is_ok_and(|r| {
+                collapsed(&r).unwrap_or(false) && before(&r, written).is_ok_and(|s| s.is_some())
+            })
+    }
+    pub fn deliver(&mut self, old: &str, new: &str) -> Delivery {
+        if self.take.status() == CANCEL {
+            return Delivery::Review;
+        }
+        let here = target() == Some(self.take.target);
+        if self.take.away.swap(false, SeqCst) {
+            self.detached = true;
+            self.returning = None
+        }
+        if !here {
+            self.detached = true;
+            self.returning = None;
+            if let Some(a) = &self.native {
+                let n = Native(self.take.target.1);
+                if a.matches(&n, old) && self.take.status() != CANCEL {
+                    return if a.write(&n, old, new).is_ok() {
+                        Delivery::Applied
+                    } else {
+                        Delivery::Review
+                    };
+                }
+            }
+            return Delivery::Waiting;
+        }
+        // A mouse click, Alt-Tab or a temporarily stale UIA provider should not
+        // cancel audio capture or turn a modifier into a keyboard shortcut.
+        if self.safe().is_err() {
+            self.returning = None;
+            return Delivery::Waiting;
+        }
+        if self.bound.is_some() && self.focused().is_err() {
+            self.detached = true;
+            self.returning = None;
+            return Delivery::Waiting;
+        }
+        if self.detached {
+            if self.returning.get_or_insert_with(Instant::now).elapsed()
+                < Duration::from_millis(120)
+                || !self.caret_intact(old)
+                || self.take.away.load(SeqCst)
+            {
+                return Delivery::Waiting;
+            }
+            self.detached = false;
+        }
+        let mut attempted = false;
+        if self.apply(old, new, &mut attempted).is_ok() {
+            return Delivery::Applied;
+        }
+        if !attempted {
+            return Delivery::RangeMiss;
+        }
+        // A failed edit can have selected text or delivered some keystrokes.
+        // Never replay an ambiguous write automatically.
+        Delivery::Review
+    }
+}
+#[test]
+fn context_guards() {
+    let mark = around("Draft ", " rest", "").unwrap();
+    assert_eq!(around("Draft it’s fine", " rest", "it's fine"), Some(mark));
+    assert_ne!(around("Other it’s fine", " rest", "it's fine"), Some(mark));
+    assert_ne!(
+        around("Draft it’s fine", " changed", "it's fine"),
+        Some(mark)
+    );
+    assert_eq!(around("short", "", "a much longer phrase"), None);
+    assert_eq!(around("Draft it’s file", " rest", "it's fine"), None);
 }

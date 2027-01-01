@@ -21,9 +21,9 @@ Setup verifies the files from [models.json](models.json) and the pinned runtime 
 
 The app looks for CUDA and cuDNN under Program Files and on PATH. For a custom installation, set `CUDA_PATH` to the CUDA 12 root and `CUDNN_BIN` to the folder containing `cudnn64_9.dll` before launching.
 
-1. Assign **F24** to your knob's press in [Vial](https://get.vial.today/). The rotary assignments can stay as they are. Any device that sends F24 down and up will work.
+1. Assign **F24** to your knob's press in [Vial](https://get.vial.today/). Set clockwise to **F23** and counterclockwise to **F22** or keep the BNR1 volume mapping. Any device that sends F24 down and up can start dictation.
 2. Wait for the teal waveform in the system tray. Click an editable field.
-3. **Hold** for about a quarter second and speak after the cue. Release to finish. Or **double-tap** to dictate hands-free. Tap once to stop, or hold and turn clockwise to send.
+3. **Hold** for about a quarter second and speak after the cue. Release to finish. Or **double-tap** to dictate hands-free. Tap once to stop, or turn clockwise without pressing to send.
 4. Press Escape to cancel pending words. Text already typed stays in place.
 
 Right-click the tray icon to pause, toggle recording sounds, disable playback filtering, switch off spoken edits or quit. Quit releases the model and GPU resources. See [Instructions.txt](Instructions.txt) for timings and troubleshooting.
@@ -38,13 +38,24 @@ See [the earlier speech engine comparison](native/BENCHMARK.md) for the measurem
 
 KnobTalk waits for two matching partial predictions, then types stable words. As you continue, it can revise the last eight words of the current speech segment and reconcile them when you pause or stop. It checks the actual text and focus before replacing a suffix. Editors with limited accessibility support may skip corrections. **Rolling corrections** and **Voice edits** have separate tray switches.
 
+## Switching apps during dictation
+
+The original field remains the destination while you work elsewhere. KnobTalk keeps listening and applies rolling corrections to its in-memory draft. Standard Windows EDIT controls can accept background updates directly when the original control, caret and text still match. For other editors, return to the original field with its caret where you left it. Once Windows confirms the field and text, KnobTalk catches up automatically. It never switches apps for you.
+
+If you stop while away, KnobTalk holds the latest undelivered draft in memory for up to five minutes. It only retries text insertion. Enter is never scheduled for later. If the destination changes or the text cannot be verified, use **Open held draft for manual copy** in the tray to review the full recording's text. Opening it stops automatic insertion. The review window stays open until closed. **Discard held draft** clears the pending draft. Starting a new take disables automatic insertion of the previous draft. Only one held draft is kept.
+
 ## Turn to send on the BNR1
 
-With F24 on press and volume on rotation, select **Calibrate BNR1 rotation** in the tray. Hold the knob, turn clockwise as far as you want for confirmation and release. Calibration saves just the step count to `rotation.txt` and enables **Turn to send**. It uses the BNR1 consumer-control interface with USB ID `4249:4287`.
+In Vial, map the button to F24, clockwise rotation to F23 and counterclockwise to F22. KnobTalk reserves F23 and F22 globally while turn-to-send is enabled. These keys can come from any keyboard. The first F23 or F22 step during a turn window or calibration selects this mapping automatically and saves it. Select **Use F23 / F22 rotation** in the tray to set it explicitly. Uncheck it to restore automatic detection with volume support.
 
-During a hold, turn clockwise to fill the ring. Turn back to unwind it or release early to leave your draft unsent. **Filling the ring stops recording immediately.** KnobTalk finishes the transcript, checks that it matches the text at the caret, then issues one Enter keypress. A mint check means Windows accepted the keypress. An amber dash means KnobTalk skipped it. The destination decides what Enter does, including sending everything in the field or adding a newline. Avoid shells and other fields where Enter could run a command.
+To set the distance, select **Calibrate BNR1 rotation** in the tray. Turn clockwise without pressing by your preferred distance, then tap once within 20 seconds to save it. Calibration stores the step count in `rotation.txt` and enables **Turn clockwise to send**. The knob uses USB ID `4249:4287`.
 
-While the feature is active, Windows volume hotkeys are reserved during a hold. Only steps from the BNR1 count toward sending. Normal volume returns on release. During hands-free dictation, press and hold the knob and turn clockwise to fill the same dial without starting another recording. A quick tap or releasing before the dial fills stops dictation and leaves the draft unsent. The tray switches last until restart. Recalibrating changes the saved threshold.
+- **Hold to talk** and release to stop recording. Turn clockwise within 10 seconds of release to fill the dial. Only steps after release count. The timer, Escape or the next button press ends this opportunity.
+- **Double-tap to talk hands-free.** Turn clockwise while talking to stop and send. Tap once instead to stop without sending.
+- **Turn back** to unwind partial progress. With the legacy mapping, Windows volume hotkeys are reserved during recording, calibration and the 10-second window, plus a brief delay to absorb trailing steps. F23 / F22 mode leaves system volume keys available.
+- **Soft dial ticks** gives quiet feedback with a lower click for reverse motion. The tray setting persists independently of the recording cue.
+
+Return to the original field before filling the dial. The app checks the final text, then issues one Enter keypress. A mint check means Windows accepted the keypress. An amber dash means it was skipped. The destination decides what Enter does, including sending everything in the field or adding a newline. Avoid shells and other fields where Enter could run a command. Other tray switches last until restart.
 
 In Discord desktop, the caret range can cross the message box boundary. If that check fails, KnobTalk can confirm an exact whole-draft match in the same focused, writable Discord textbox with a collapsed selection. This fallback only applies when sending.
 

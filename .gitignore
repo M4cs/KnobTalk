@@ -7,6 +7,8 @@ ultra/
 runtime/
 native/target/
 rotation.txt
+rotation-keys.txt
+dial-ticks.txt
 voice/
 weights/
 intent/

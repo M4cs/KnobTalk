@@ -1,4 +1,11 @@
-use crate::{cpu::*, dsp::*, edits::*, gpu::Worker, state::*, verify::Field};
+use crate::{
+    cpu::*,
+    dsp::*,
+    edits::*,
+    gpu::Worker,
+    state::*,
+    verify::{Delivery, Field},
+};
 use anyhow::{Result, anyhow, ensure};
 use cpal::{Stream, traits::*};
 use parakeet_rs::{ParakeetTDT, Transcriber};
@@ -248,14 +255,84 @@ impl Segment {
         Ok(accept(&s, self.level).then_some(s))
     }
 }
+struct Pending {
+    field: Field,
+    written: String,
+    auto: bool,
+    since: Instant,
+}
+impl Pending {
+    fn poll(&mut self, app: &App) -> bool {
+        let Some(want) = app.held.lock().unwrap().clone() else {
+            return true;
+        };
+        if self.since.elapsed() >= Duration::from_secs(300) {
+            app.held.lock().unwrap().take();
+            log("Held draft expired");
+            return true;
+        }
+        if !self.auto || app.flag(PAUSE) {
+            return false;
+        }
+        match self.field.deliver(&self.written, &want) {
+            Delivery::Applied => {
+                app.held.lock().unwrap().take();
+                log("Original field caught up");
+                true
+            }
+            Delivery::Waiting => false,
+            _ => {
+                self.auto = false;
+                app.notify(
+                    "Draft held",
+                    "The original field couldn't verify the edit. Review the draft from the tray.",
+                );
+                false
+            }
+        }
+    }
+}
 struct Engine {
     vad: Vad,
     judge: Option<Judge>,
     asr: Option<Worker>,
+    pending: Option<Pending>,
+    confirm: Option<Confirmation>,
+}
+struct Confirmation {
+    take: Arc<Take>,
+    field: Field,
+    written: String,
+    blocked: bool,
+}
+impl Confirmation {
+    fn finish(self, app: &App) {
+        let t = &self.take;
+        if t.status() == SEND {
+            let ok = !self.blocked
+                && !app.stopped()
+                && !app.flag(PAUSE)
+                && app.flag(TURN)
+                && self.field.submit(&self.written).is_ok();
+            t.result.store(if ok { 1 } else { -1 }, SeqCst);
+            if !ok {
+                app.notify(
+                    "Send skipped",
+                    "Check the original field and text before sending.",
+                )
+            }
+            log(format!("Turn submit {ok}"));
+        } else if t.result.load(SeqCst) < 0 {
+            app.notify(
+                "Send skipped",
+                "Return to the original field before turning to send.",
+            );
+        }
+    }
 }
 impl Engine {
     fn dictate(&mut self, app: &App, t: &Arc<Take>, rx: Receiver<Block>, flags: u32) -> Result<()> {
-        let field = Field::new(t)?;
+        let mut field = Field::new(t)?;
         if self.asr.is_none() {
             let start = Instant::now();
             self.asr = Some(Worker::start()?);
@@ -269,6 +346,8 @@ impl Engine {
         let mut written = String::new();
         let mut first = true;
         let mut blocked = false;
+        let mut review = false;
+        let mut retry = Instant::now();
         let mut roll = flags & ROLL != 0;
         loop {
             if t.status() == CANCEL || app.stopped() {
@@ -325,11 +404,9 @@ impl Engine {
                 blocked = true;
                 d.missed = false
             }
-            if written != d.text {
-                let mut attempted = false;
-                let mut ok = field.apply(&written, &d.text, &mut attempted).is_ok();
-                if !ok
-                    && !attempted
+            if written != d.text && !review && (end || Instant::now() >= retry) {
+                let mut outcome = field.deliver(&written, &d.text);
+                if outcome == Delivery::RangeMiss
                     && let Some((mut alt, mut prior, s, done, editable)) = fallback
                 {
                     // Once a rolling suffix is unverifiable, keep streaming only new
@@ -343,31 +420,62 @@ impl Engine {
                         blocked = true;
                         d = alt;
                         log("Rolling correction skipped, append only");
-                        ok = field.apply(&written, &d.text, &mut attempted).is_ok()
+                        outcome = field.deliver(&written, &d.text)
                     }
                 }
-                if !ok {
-                    if t.status() != CANCEL {
-                        app.notify("Typing stopped","Focus changed or the editor couldn't verify the text. Nothing was sent.");
-                        log("Field verification or input failed");
+                match outcome {
+                    Delivery::Applied => {
+                        if first {
+                            log(format!("First output {} ms", t.start.elapsed().as_millis()));
+                            first = false;
+                        }
+                        written.clone_from(&d.text);
+                        app.set("Listening");
                     }
-                    t.finish(CANCEL);
-                    break;
+                    Delivery::Waiting => {
+                        retry = Instant::now() + Duration::from_millis(100);
+                        app.set("Background • Listening");
+                    }
+                    Delivery::RangeMiss | Delivery::Review => {
+                        review = true;
+                        app.set("Draft held • Listening");
+                        log("Automatic edits suspended, capture continues");
+                    }
                 }
-                if first {
-                    log(format!("First output {} ms", t.start.elapsed().as_millis()));
-                    first = false
-                }
-                written.clone_from(&d.text);
             }
             if end {
-                if t.status() == SEND {
-                    let ok = !blocked && field.submit(&written).is_ok();
-                    t.result.store(if ok { 1 } else { -1 }, SeqCst);
-                    if !ok {
-                        app.notify("Send skipped","The field couldn't confirm a nonempty draft. Check the text before sending.")
+                if t.status() == CANCEL || app.stopped() {
+                    break;
+                }
+                if written != d.text {
+                    if t.status() == SEND {
+                        t.result.store(-1, SeqCst)
                     }
-                    log(format!("Turn submit {ok}"))
+                    *app.held.lock().unwrap() = Some(d.text);
+                    self.pending = Some(Pending {
+                        field,
+                        written,
+                        auto: !review,
+                        since: Instant::now(),
+                    });
+                    app.notify("Draft held for 5 minutes",if review{
+                        "Check the draft from the tray. No message was sent."
+                    }else{
+                        "Return to the original field to finish typing. You can also review the draft from the tray."
+                    });
+                    log("Draft held in memory");
+                } else {
+                    let confirm = Confirmation {
+                        take: t.clone(),
+                        field,
+                        written,
+                        blocked,
+                    };
+                    if t.armed.load(SeqCst) && t.status() == FINISH {
+                        self.confirm = Some(confirm);
+                    } else {
+                        confirm.finish(app)
+                    }
                 }
                 break;
             }
@@ -402,6 +510,8 @@ pub fn run(app: Arc<App>, rx: Receiver<Arc<Take>>) -> Result<()> {
         vad,
         judge,
         asr: Some(m),
+        pending: None,
+        confirm: None,
     };
     let mut last = Instant::now();
     log(format!(
@@ -411,11 +521,21 @@ pub fn run(app: Arc<App>, rx: Receiver<Arc<Take>>) -> Result<()> {
     ));
     app.set("Ready");
     while !app.stopped() {
-        match rx.recv_timeout(Duration::from_millis(160)) {
+        match rx.recv_timeout(Duration::from_millis(if engine.confirm.is_some() {
+            24
+        } else {
+            160
+        })) {
             Ok(t) => {
                 if t.status() != RECORD || app.stopped() {
                     continue;
                 }
+                // A new recording must never trigger a delayed write from an
+                // older one. Keep the old text available for manual review.
+                if let Some(p) = &mut engine.pending {
+                    p.auto = false;
+                }
+                engine.confirm = None;
                 *app.current.lock().unwrap() = Some(t.clone());
                 app.set("Listening");
                 let flags = app.flags.load(SeqCst);
@@ -425,7 +545,7 @@ pub fn run(app: Arc<App>, rx: Receiver<Arc<Take>>) -> Result<()> {
                 if engine.dictate(&app, &t, blocks, flags).is_err() {
                     t.finish(CANCEL);
                     engine.asr = None;
-                    log("Recognition or focus error");
+                    log("Recognition or protected field error");
                     app.notify(
                         "Recording stopped",
                         "Check the focused field and audio device.",
@@ -435,17 +555,36 @@ pub fn run(app: Arc<App>, rx: Receiver<Arc<Take>>) -> Result<()> {
                 if !t.mic.load(SeqCst) && t.start.elapsed().as_millis() > 100 {
                     app.notify("Microphone unavailable", "Check your default input device.")
                 }
-                *app.current.lock().unwrap() = None;
+                if engine.confirm.is_none() {
+                    *app.current.lock().unwrap() = None;
+                }
                 log(if t.status() == CANCEL {
                     "Cancelled"
                 } else {
                     "Finished"
                 });
                 last = Instant::now();
-                app.set("Ready");
+                app.set(if engine.confirm.is_some() {
+                    "Ready • Turn to send"
+                } else {
+                    "Ready"
+                });
             }
             Err(RecvTimeoutError::Disconnected) => break,
             _ => {
+                if engine
+                    .confirm
+                    .as_ref()
+                    .is_some_and(|c| c.take.status() != FINISH || !c.take.armed.load(SeqCst))
+                {
+                    let c = engine.confirm.take().unwrap();
+                    c.finish(&app);
+                    *app.current.lock().unwrap() = None;
+                    app.set("Ready");
+                }
+                if engine.pending.as_mut().is_some_and(|p| p.poll(&app)) {
+                    engine.pending = None;
+                }
                 if last.elapsed().as_secs() >= 60 && engine.asr.take().is_some() {
                     log("Ultra weights released, CUDA process stopped");
                     app.set("Ready • Ultra sleeping")

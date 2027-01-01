@@ -8,6 +8,7 @@ mod gpu;
 mod model;
 mod overlay;
 mod state;
+mod tick;
 mod tray;
 mod verify;
 use anyhow::{Result, ensure};

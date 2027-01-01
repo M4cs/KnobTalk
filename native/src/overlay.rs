@@ -321,7 +321,7 @@ pub fn run(app: Arc<App>) -> Result<()> {
         ensure!(!hwnd.is_null());
         while !app.stopped() {
             pump();
-            let take = app.current.lock().unwrap().clone();
+            let take = app.visible();
             let Some(t) = take else {
                 sleep(Duration::from_millis(32));
                 continue;
@@ -376,7 +376,7 @@ pub fn run(app: Arc<App>) -> Result<()> {
             timeBeginPeriod(1);
             while !app.stopped() {
                 pump();
-                let active = app.current.lock().unwrap().clone();
+                let active = app.visible();
                 if active.is_some_and(|x| !Arc::ptr_eq(&x, &t)) {
                     break;
                 }
@@ -401,7 +401,7 @@ pub fn run(app: Arc<App>) -> Result<()> {
                     turn[1] = 1.
                 }
                 ease(&mut turn[2], result as f32, dt, 18.);
-                if app.current.lock().unwrap().is_none() {
+                if app.visible().is_none() {
                     let (at, base) = *fade.get_or_insert((now, alpha));
                     let u = (((now - at).as_secs_f32() - if result != 0 { 0.36 } else { 0. })
                         / 0.88)
@@ -411,6 +411,7 @@ pub fn run(app: Arc<App>) -> Result<()> {
                         break;
                     }
                 } else {
+                    fade = None;
                     let a = ((start.elapsed().as_secs_f32() + 0.012) / 0.18).min(1.);
                     alpha = a * (2. - a)
                 }
