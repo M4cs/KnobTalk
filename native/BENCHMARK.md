@@ -1,4 +1,6 @@
-# KnobTalk speech benchmark
+# Historical KnobTalk speech benchmark
+
+These measurements compare the earlier standalone speech workers. The current desktop app embeds the Rust engine in a single process. For the original test script and reproduction steps, see [the benchmark revision](https://github.com/M4cs/KnobTalk/blob/8296bfb002f8b26349c722fa732ec1fb1d4b0245/native/BENCHMARK.md).
 
 Windows x64, RTX 4090, batch size one, Parakeet Ultra mixed-precision ONNX weights. Two matched sweeps ran in opposite order. Each used nine synthetic English clips plus a longer take made by concatenating the first five. The input grew from 380 ms in 240 ms steps with a final pass for each clip. KnobTalk applied the same gain and padding to both workers.
 
@@ -18,14 +20,3 @@ Round trips include local pipe transport, preprocessing, inference and decoding.
 The production comparison changes several things together. Python uses onnx-asr with ONNX Runtime 1.23.2. Rust uses parakeet-rs 0.6.0, ONNX Runtime 1.32.0 with cached convolution plans, a CUDA encoder with an arena that grows by the requested amount, and a CPU token decoder. A separate trial running parakeet-rs on the older runtime produced a 58.7 ms median, close to the corresponding Python run at 56.4 ms.
 
 As a separate cross-check, running the included benchmark script with Rust first on the same set produced 187/187 exact matches. The Rust median was 28.0 ms and Python's was 33.7 ms. The corresponding 95th percentiles were 101.9 ms and 103.1 ms. These extra runs are separate from the table.
-
-## Run locally
-
-Install both workers as described in the [README](../README.md). From the project directory, pass local 16 kHz mono PCM16 WAV files. The script uses up to 16 seconds from each clip and adds one combined clip if given multiple inputs. It prints timings and match counts. It does not record from the microphone or write transcripts.
-
-```powershell
-.\.venv\Scripts\python.exe bench_native.py first.wav second.wav
-.\.venv\Scripts\python.exe bench_native.py first.wav second.wav --rust-first
-```
-
-Use multiple clips representing your normal speech lengths. The benchmark warms each worker before measuring requests and simulates an expired idle timer before the wake trial. It exits with an error if the native worker falls back to Python. To inspect GPU use, Windows Task Manager can display the Dedicated GPU memory column for the individual helper processes.

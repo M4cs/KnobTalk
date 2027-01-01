@@ -8,7 +8,7 @@ The recording indicator floats above the active display without taking focus. A 
 
 ## Quick start
 
-You need 64-bit Windows 10 or 11, a working microphone, an NVIDIA GPU with CUDA 12 and cuDNN 9, OpenGL 3.3, [uv](https://docs.astral.sh/uv/), and Windows curl. Setup uses Python 3.13 and downloads about 1.3 GB of model files plus Python packages. Keep the folder in a writable location.
+Use 64-bit Windows 10 or 11, an NVIDIA GPU with CUDA 12 and cuDNN 9, OpenGL 3.3 and a Windows microphone. Building requires stable [Rust for Windows x64 MSVC](https://rustup.rs/) (tested with Rust 1.95), Visual Studio C++ Build Tools with a Windows SDK, PowerShell and Windows curl. Keep the checkout in a writable folder. The first setup downloads about 1.3 GB of model files, 465 MB of native runtime archives and the Rust dependencies.
 
 ```powershell
 git clone https://github.com/M4cs/KnobTalk.git
@@ -17,7 +17,7 @@ cd KnobTalk
 .\launch.cmd
 ```
 
-Setup creates a project-local virtual environment, verifies SHA-256 hashes from [models.json](models.json) and registers a Start menu shortcut and notification identity for the current user. Run `setup.cmd --startup` to also launch at sign-in. Use `setup.cmd --models-only` to skip shortcut and notification registration.
+Setup verifies the files from [models.json](models.json) and the pinned runtime archives, compiles `KnobTalk.exe`, and creates a Start menu shortcut and a notification identity. Run `setup.cmd --startup` to enable sign-in launch. Use `--no-shortcuts` to skip registration, `--models-only` for the weights alone or `--verify-only` to check the installed models and DLLs. Quit the tray app before updating.
 
 The app looks for CUDA and cuDNN under Program Files and on PATH. For a custom installation, set `CUDA_PATH` to the CUDA 12 root and `CUDNN_BIN` to the folder containing `cudnn64_9.dll` before launching.
 
@@ -28,24 +28,15 @@ The app looks for CUDA and cuDNN under Program Files and on PATH. For a custom i
 
 Right-click the tray icon to pause, toggle recording sounds, disable playback filtering, switch off spoken edits or quit. Quit releases the model and GPU resources. See [Instructions.txt](Instructions.txt) for timings and troubleshooting.
 
-## Optional Rust speech worker
+## Native Windows app
 
-The Windows app manages the microphone, overlay, gestures and editing in Python. The Rust worker runs Parakeet Ultra with [parakeet-rs](https://github.com/altunenes/parakeet-rs) and a private [ONNX Runtime 1.32 CUDA 12 build](https://github.com/microsoft/onnxruntime/releases/tag/v1.32.0). It runs the encoder on CUDA and the small token decoder on two CPU threads. The Python worker remains available for compatibility.
+One Rust process runs WASAPI capture, playback filtering, the OpenGL indicator, BNR1 input, voice editing and Parakeet Ultra. [parakeet-rs](https://github.com/altunenes/parakeet-rs) uses [ONNX Runtime 1.32](https://github.com/microsoft/onnxruntime/releases/tag/v1.32.0) with the encoder on CUDA and the token decoder on the CPU. The private `runtime` directory includes NVIDIA's CUDA 12.8 runtime DLL. Setup extracts this DLL and its license from a pinned NVIDIA archive. Python and Ollama are unnecessary. The app adjusts its own DLL search path without modifying system settings.
 
-After normal setup, quit KnobTalk and use a recent stable Rust toolchain for Windows x64 MSVC with the Visual Studio C++ build tools. Use a compatible CUDA 12 installation and cuDNN 9. The installer downloads about 465 MB of verified runtime archives plus the locked Rust dependencies. It places the native executable and its supporting DLLs in the local `runtime` directory. It leaves system libraries and PATH unchanged.
-
-```powershell
-.\.venv\Scripts\python.exe native\install_native.py
-.\launch.cmd
-```
-
-KnobTalk automatically uses the worker when installed. Check `status.log` for `Ultra ready on CUDA (Rust)`. If it cannot start or decode, KnobTalk retries with Python. To force Python, quit and run `$env:KNOBTALK_ENGINE = "python"` in PowerShell before launching from that shell. Both workers use the same idle timer and local anonymous pipes.
-
-See [the benchmark and reproduction instructions](native/BENCHMARK.md).
+See [the earlier speech engine comparison](native/BENCHMARK.md) for the measurements that informed this port.
 
 ## Rolling corrections
 
-KnobTalk waits for two matching partial predictions, then types stable words. As you continue, it can revise the last eight words of the current speech segment and reconcile them when you pause or stop. It checks the actual text and focus before replacing a suffix. Editors with limited accessibility support may skip corrections. **Rolling corrections** and **Spoken edits** have separate tray switches.
+KnobTalk waits for two matching partial predictions, then types stable words. As you continue, it can revise the last eight words of the current speech segment and reconcile them when you pause or stop. It checks the actual text and focus before replacing a suffix. Editors with limited accessibility support may skip corrections. **Rolling corrections** and **Voice edits** have separate tray switches.
 
 ## Turn to send on the BNR1
 
@@ -79,7 +70,7 @@ After 60 seconds without dictation, KnobTalk drops the model weights and keeps i
 
 ## What runs locally
 
-- [Moondream Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) is a post-trained version of [NVIDIA Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Both workers use the [mixed precision ONNX export](https://huggingface.co/beshkenadze/parakeet-ultra-onnx) by beshkenadze based on Olicorne. The Python worker uses the [istupakov audio preprocessor](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx) through [onnx-asr](https://github.com/istupakov/onnx-asr).
+- [Moondream Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) is a post-trained version of [NVIDIA Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). KnobTalk uses the [mixed precision ONNX export](https://huggingface.co/beshkenadze/parakeet-ultra-onnx) by beshkenadze based on Olicorne. The audio preprocessing model comes from [istupakov](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx).
 - [Silero VAD](https://github.com/snakers4/silero-vad) checks for speech on the CPU. [MiniLM](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) scores likely English edit commands alongside parsing rules. Model weights stay outside Git.
 - When **Reduce headphone bleed** is enabled, KnobTalk uses Windows playback as an in-memory echo reference during recording. Video speech can still leak through. The app does not change playback volume.
 - The app uses the default Windows recording device and chooses the louder channel on stereo inputs. Restart after changing devices.
@@ -88,15 +79,19 @@ After setup, dictation works offline. The app does not save recordings or transc
 
 ## Development
 
-Run the offline tests from a configured checkout. The tests use simulated edits and synthetic audio without recording a microphone or typing into other apps.
+Run these commands from the project directory. Unit tests exercise simulated input, command parsing, audio filtering and rolling transcription. The self-test checks local models, GPU inference, offscreen rendering and a hidden Windows edit control. It can transcribe an optional local `check.wav` test fixture (mono PCM16) without typing or logging its contents. The preview displays the real overlay with synthetic audio levels. Neither mode captures the microphone or sends input.
 
 ```powershell
-.\.venv\Scripts\python.exe install.py --verify-only
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+cargo test --locked --release --manifest-path native/Cargo.toml
+cargo clippy --locked --release --all-targets --manifest-path native/Cargo.toml -- -D warnings
+.\setup.cmd --verify-only
+Start-Process .\KnobTalk.exe -ArgumentList '--self-test' -Wait -PassThru
+Start-Process .\KnobTalk.exe -ArgumentList '--preview' -Wait
+Get-Content .\status.log -Tail 10
 ```
 
-The main entry point is `knobtalk.pyw`. Gesture handling lives in `gestures.py` and `rotation.py`, audio and recognition in `bleed.py`, `voice_gate.py`, `engine.py`, `recognizer.py` and `live.py`, and spoken editing in `decide.py` and `verify.py`. The overlay uses `indicator.py`, `flow.frag` and `ring.frag`.
+The application starts in [main.rs](native/src/main.rs). [gesture.rs](native/src/gesture.rs) handles F24 and the BNR1 consumer-control interface. [audio.rs](native/src/audio.rs) and [dsp.rs](native/src/dsp.rs) process local audio. [edits.rs](native/src/edits.rs) maintains the draft and [verify.rs](native/src/verify.rs) checks the target before replacing text or sending. [overlay.rs](native/src/overlay.rs) compiles the two embedded fragment shaders at startup.
 
 ## Removing KnobTalk
 
-Quit from the tray. Remove the KnobTalk shortcuts from the Start menu and, if enabled, the Startup folder (`Win+R` → `shell:startup`). The notification identity is stored under `HKCU\Software\Classes\AppUserModelId\KnobTalk.Desktop.Dictation`. The virtual environment and downloaded models are contained in the checkout.
+Quit from the tray. Remove the KnobTalk shortcuts from the Start menu and, if enabled, the Startup folder (`Win+R` → `shell:startup`). The notification identity is stored under `HKCU\Software\Classes\AppUserModelId\KnobTalk.Desktop.Dictation`. The app, native DLLs and downloaded models are contained in the checkout.

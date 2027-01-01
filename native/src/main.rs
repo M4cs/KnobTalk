@@ -1,121 +1,157 @@
-//! Local, single-utterance speech worker. Keep CUDA initialized across idle
-//! periods but drop both ONNX sessions when the parent sends SLEEP.
-use ort::{
-    environment::Environment,
-    ep::{ArenaExtendStrategy, CUDA, cuda::ConvAlgorithmSearch},
-    session::builder::{GraphOptimizationLevel, SessionBuilder},
-};
-use parakeet_rs::{ExecutionConfig, ParakeetTDT, Transcriber};
+#![windows_subsystem = "windows"]
+mod audio;
+mod cpu;
+mod dsp;
+mod edits;
+mod gesture;
+mod model;
+mod overlay;
+mod state;
+mod tray;
+mod verify;
+use anyhow::{Result, ensure};
+use state::*;
 use std::{
     env,
-    error::Error,
-    io::{self, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
+    sync::mpsc::channel,
+    thread,
 };
-
-type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const LOAD: i32 = -1;
-const SLEEP: i32 = 0;
-const SAMPLE_RATE: u32 = 16_000;
-const MAX_BYTES: i32 = SAMPLE_RATE as i32 * 4 * 60;
-
-fn configure(builder: SessionBuilder) -> ort::Result<SessionBuilder> {
-    // Extended fusion can give invalid output with this mixed-precision encoder.
-    Ok(builder
-        .with_intra_threads(2)?
-        .with_inter_threads(1)?
-        .with_intra_op_spinning(false)?
-        .with_optimization_level(GraphOptimizationLevel::Level1)?)
+use windows_sys::Win32::{
+    Foundation::*,
+    System::{Diagnostics::Debug::SetErrorMode, LibraryLoader::SetDllDirectoryW, Threading::*},
+    UI::HiDpi::*,
+};
+fn runtime() -> Result<ort::environment::Environment> {
+    Ok(ort::init_from(env::current_dir()?.join("runtime").join("onnxruntime.dll"))?.build()?)
 }
-
-fn load(rt: &Environment) -> Result<ParakeetTDT> {
-    // Register the GPU explicitly to constrain arena growth and reject silent
-    // CPU fallback. The small per-token joint runs locally on two CPU threads.
-    let encoder = ExecutionConfig::new()
-        .with_environment(rt.clone())
-        .with_custom_configure(|builder| {
-            let gpu = CUDA::default()
-                .with_arena_extend_strategy(ArenaExtendStrategy::SameAsRequested)
-                .with_conv_algorithm_search(ConvAlgorithmSearch::Heuristic)
-                .with_tf32(true)
-                .build()
-                .error_on_failure();
-            Ok(configure(builder)?.with_execution_providers([gpu])?)
-        });
-    let joint = ExecutionConfig::new()
-        .with_environment(rt.clone())
-        .with_custom_configure(configure);
-    Ok(ParakeetTDT::from_pretrained_with_joint_config(
-        Path::new("ultra"),
-        Some(encoder),
-        Some(joint),
-    )?)
+fn dirs(p: &Path, prefix: &str) -> Vec<PathBuf> {
+    let mut v: Vec<_> = std::fs::read_dir(p)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|d| d.file_name().to_string_lossy().starts_with(prefix))
+        .map(|d| d.path())
+        .collect();
+    v.sort_by_key(|p| {
+        p.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .trim_start_matches('v')
+            .split('.')
+            .filter_map(|s| s.parse::<i32>().ok())
+            .collect::<Vec<_>>()
+    });
+    v.reverse();
+    v
 }
-
-fn samples(mut input: impl Read, size: i32) -> Result<Vec<f32>> {
-    if !(4..=MAX_BYTES).contains(&size) || size % 4 != 0 {
-        return Err("Invalid audio size".into());
+fn dlls() -> Result<()> {
+    let private = env::current_dir()?.join("runtime");
+    ensure!(
+        private.join("cudart64_12.dll").is_file(),
+        "Private CUDA runtime missing"
+    );
+    let mut paths = vec![private.clone()];
+    if let Some(bin) = env::var_os("CUDNN_BIN") {
+        paths.push(bin.into())
     }
-    let mut data = vec![0u8; size as usize];
-    input.read_exact(&mut data)?;
-    Ok(data
-        .chunks_exact(4)
-        .map(|v| f32::from_le_bytes([v[0], v[1], v[2], v[3]]))
-        .collect())
-}
-
-fn main() -> Result<()> {
-    // Suppress loader error dialogs in this background process. On error the
-    // parent can fall back to the Python helper with its own known-good DLLs.
-    #[cfg(windows)]
+    let pf = PathBuf::from(env::var_os("ProgramFiles").unwrap_or("C:\\Program Files".into()));
+    for d in dirs(&pf.join("NVIDIA/CUDNN"), "v9") {
+        paths.extend(dirs(&d.join("bin"), "12"))
+    }
+    if let Some(p) = env::var_os("CUDA_PATH") {
+        paths.push(PathBuf::from(p).join("bin"))
+    }
+    paths.extend(
+        dirs(&pf.join("NVIDIA GPU Computing Toolkit/CUDA"), "v12")
+            .into_iter()
+            .map(|d| d.join("bin")),
+    );
+    paths.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
+    // Initialize process-wide loader settings before starting any worker threads.
     unsafe {
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn SetErrorMode(mode: u32) -> u32;
-        }
-        SetErrorMode(0x8003);
-    }
-
-    let dll = env::current_exe()?.with_file_name("onnxruntime.dll");
-    let rt = ort::init_from(dll)?.build()?;
-    let mut model = None;
-    let mut input = io::stdin().lock();
-    let mut output = io::stdout().lock();
-    let mut header = [0u8; 4];
-    while input.read_exact(&mut header).is_ok() {
-        let response = match i32::from_le_bytes(header) {
-            LOAD => {
-                model = Some(load(&rt)?);
-                "ready".to_owned()
-            }
-            SLEEP => {
-                model = None;
-                "idle".to_owned()
-            }
-            size => {
-                let data = samples(&mut input, size)?;
-                model
-                    .as_mut()
-                    .ok_or("Model is idle")?
-                    .transcribe_samples(data, SAMPLE_RATE, 1, None)?
-                    .text
-            }
-        };
-        writeln!(output, "{}", serde_json::to_string(&response)?)?;
-        output.flush()?;
+        env::set_var("PATH", env::join_paths(paths)?);
+        ensure!(SetDllDirectoryW(wide(&private.to_string_lossy()).as_ptr()) != 0);
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn checked_little_endian_audio() {
-        let data = 0.25f32.to_le_bytes();
-        assert_eq!(samples(&data[..], 4).unwrap(), vec![0.25]);
-        for invalid in [-2, 0, 1, 3, 5, 8, MAX_BYTES + 4] {
-            assert!(samples(&data[..], invalid).is_err());
+fn run() -> Result<()> {
+    unsafe {
+        SetErrorMode(0x8003);
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    let test = env::args().any(|s| s == "--self-test");
+    if !test && !env::args().any(|s| s == "--preview") {
+        env::set_current_dir(env::current_exe()?.parent().unwrap())?
+    }
+    std::panic::set_hook(Box::new(|info| {
+        log(format!("Internal failure at {:?}", info.location()));
+        std::process::exit(2)
+    }));
+    if env::args().any(|s| s == "--preview") {
+        return overlay::preview();
+    }
+    dlls()?;
+    if test {
+        verify::native_test()?;
+        overlay::test()?;
+        audio::test()?;
+        log("Self-test passed");
+        return Ok(());
+    }
+    unsafe {
+        let single = CreateMutexW(
+            std::ptr::null(),
+            0,
+            wide(r"Local\KnobTalk-BNR1-PTT").as_ptr(),
+        );
+        ensure!(!single.is_null());
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            return Ok(());
         }
+        let event = CreateEventW(
+            std::ptr::null(),
+            1,
+            0,
+            wide(r"Local\KnobTalk-Quit").as_ptr(),
+        );
+        ensure!(!event.is_null());
+        log(format!(
+            "Starting KnobTalk native, PID {}",
+            std::process::id()
+        ));
+        let app = App::new();
+        let (tx, rx) = channel();
+        let a = app.clone();
+        let b = app.clone();
+        let g = thread::spawn(move || gesture::poll(a, tx));
+        let w = thread::spawn(move || {
+            if let Err(e) = audio::run(b.clone(), rx) {
+                log(format!("Startup failed {e}"));
+                b.set("Startup failed");
+                b.notify("Startup failed", "Check status.log and the model files.");
+            }
+        });
+        let c = app.clone();
+        let ui = thread::spawn(move || {
+            if let Err(e) = overlay::run(c) {
+                log(format!("Vortex failed {e}"))
+            }
+        });
+        tray::run(&app, event)?;
+        app.shutdown();
+        let _ = ui.join();
+        let _ = g.join();
+        let _ = w.join();
+        log("Stopped");
+        CloseHandle(event);
+        CloseHandle(single);
+    }
+    Ok(())
+}
+fn main() {
+    if let Err(e) = run() {
+        log(format!("Failed {e:#}"));
+        std::process::exit(1)
     }
 }
