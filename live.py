@@ -1,4 +1,4 @@
-"""Append stable speech to a single Windows input without using the clipboard."""
+"""Stream speech to a single Windows input without using the clipboard."""
 
 import ctypes as c
 from ctypes import wintypes as w
@@ -100,19 +100,33 @@ def norm(word):
 
 
 class Words:
-    """Only append text. Never backspace over the user's edits."""
+    """Track the accepted ASR hypothesis separately from the edited document."""
 
-    def __init__(self, emit):
+    WINDOW = 8
+
+    def __init__(self, emit, revise=None):
         self.emit = emit
+        self.revise = revise
         self.space = False
         self.reset()
 
     def reset(self):
         self.previous = []
         self.written = []
+        self.leading = self.space
+
+    def render(self, words, start):
+        out = " ".join(words[start:])
+        if (
+            out
+            and (start or self.leading)
+            and not out.startswith((",", ".", ":", ";", "?", "!"))
+        ):
+            return " " + out
+        return out
 
     def update(self, text, final):
-        if "<unk>" in text:
+        if "<unk>" in text or not text.strip():
             return
         parts = "".join(ch if ch.isprintable() else " " for ch in text).split()
         stop = len(parts)
@@ -123,34 +137,66 @@ class Words:
                     break
                 stop += 1
         self.previous = parts
-        start = len(self.written)
-        if start and parts[:start] != self.written:
-            # A new hypothesis may join or split earlier words. Align by the last matching word.
-            blocks = SequenceMatcher(
-                None,
-                list(map(norm, self.written)),
-                list(map(norm, parts)),
-                autojunk=False,
-            ).get_matching_blocks()
-            if len(blocks) > 1:
-                a, b, n = blocks[-2]
-                if a + n == len(self.written) and abs(b - a) <= 3:
-                    start = b + n
-        if start >= stop:
+        old = self.written
+        count = len(old)
+        if not stop or (not final and stop < count):
             return
-        out = " ".join(parts[start:stop])
-        if self.space and not out.startswith((",", ".", ":", ";", "?", "!")):
-            out = " " + out
-        self.emit(out)
-        self.written = parts[:stop]
+        accepted = parts[:stop]
+        if old == accepted:
+            return
+        start = count
+        if old != accepted[:count]:
+            # Align the immutable prefix after word splits/joins. Never rewrite
+            # words outside the rolling window, even on the final decode.
+            blocks = SequenceMatcher(
+                None, list(map(norm, old)), list(map(norm, accepted)), autojunk=False
+            ).get_matching_blocks()[:-1]
+            floor = max(0, count - self.WINDOW)
+            left = right = 0
+            if floor:
+                for a, b, size in blocks:
+                    if a + size >= floor:
+                        left = max(a, floor)
+                        right = b + left - a
+                        break
+                else:
+                    left = count
+            while left < count and right < stop and old[left] == accepted[right]:
+                left += 1
+                right += 1
+            if (
+                left < count
+                and self.revise
+                and self.revise(self.render(old, left), self.render(accepted, right))
+            ):
+                start = stop
+            elif blocks:
+                # Append only unmatched new speech if the editor cannot verify
+                # the old suffix or a voice command already consumed it.
+                a, b, size = blocks[-1]
+                if abs(b - a) <= self.WINDOW:
+                    start = count + b - a
+        if start < stop:
+            self.emit(self.render(accepted, start))
+        self.written = accepted
         self.space = True
 
 
+def recognition_audio(audio, final):
+    # Reuse cuDNN convolution shapes between live passes. On the 4090, the
+    # 1.8–2.3 and 6.7–9.6 second shapes can stall for over half a second.
+    # Include the centered STFT's extra frame. VAD sees only the real samples.
+    minimum = len(audio) + (1600 if final else 480)
+    frames = (128, 256, 384, 512, 640, 992, 1152, 1280, 1408, 1536, 1664)
+    size = next((n * 160 - 1 for n in frames if n * 160 > minimum), minimum)
+    return np.pad(audio, (0, size - len(audio)))
+
+
 class Speech:
-    def __init__(self, model, rate, emit, reference=None):
+    def __init__(self, model, rate, emit, reference=None, revise=None):
         self.reference = reference
         self.model, self.rate = model, rate
-        self.words = Words(emit)
+        self.words = Words(emit, revise)
         self.reset()
 
     def reset(self):
@@ -206,8 +252,7 @@ class Speech:
                     self.reset()
                 return
             audio *= min(20, 0.77 / max(float(np.max(abs(audio))), 0.001))
-            audio = np.pad(audio, (0, 1600 if final else 480))
-            result = self.model.recognize(audio)
+            result = self.model.recognize(recognition_audio(audio, final))
             if voice_gate.accept(result, self.level):
                 self.words.update(result, final)
         if final:

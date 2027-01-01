@@ -47,8 +47,9 @@ def load():
         ),
     )
     model = onnx_asr.load_model(
-        path=BASE / "model",
-        quantization="fp16",
+        # Mixed-precision Ultra export. The fp16 encoder is installed under
+        # the default name so onnx-asr also finds its fp32 decoder.
+        path=BASE / "ultra",
         providers=[gpu, "CPUExecutionProvider"],
         sess_options=so,
         preprocessor_config=cpu,

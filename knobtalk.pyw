@@ -40,15 +40,26 @@ import sounddevice as sd
 import win32event
 from bleed import Playback
 from decide import Draft, Judge
-from engine import load, np
+from engine import np
 from gestures import Button
 from indicator import Indicator
 from live import Cancelled, Speech, down, target, type_here
+from rotation import Rotation, threshold
+from recognizer import Recognizer
 from PIL import Image, ImageDraw
 from verify import Field
 
 judge = None
 literal = threading.Event()
+fixed_text = threading.Event()
+rotation = Rotation(alerts.notify)
+
+
+def toggle_rotation(icon, item):
+    if threshold():
+        flip(rotation.enabled)
+    else:
+        rotation.arm()
 
 
 def toggle_edits(icon, item):
@@ -152,6 +163,17 @@ tray = pystray.Icon(
             "Spoken edits", toggle_edits, checked=lambda item: not literal.is_set()
         ),
         pystray.MenuItem(
+            "Rolling corrections",
+            lambda icon, item: flip(fixed_text),
+            checked=lambda item: not fixed_text.is_set(),
+        ),
+        pystray.MenuItem(
+            "Turn to send",
+            toggle_rotation,
+            checked=lambda item: rotation.enabled.is_set(),
+        ),
+        pystray.MenuItem("Calibrate BNR1 rotation", lambda icon, item: rotation.arm()),
+        pystray.MenuItem(
             "Pause dictation", toggle, checked=lambda item: paused.is_set()
         ),
         pystray.MenuItem("Instructions", readme),
@@ -179,6 +201,7 @@ def capture(model, session, indicator):
     where = session.where
     if session.done.is_set() or session.mode not in ("hold", "handsfree"):
         return
+    model.wake()
     mic = get_mic()
     rate = int(mic["default_samplerate"])
     pending = queue.SimpleQueue()
@@ -202,14 +225,50 @@ def capture(model, session, indicator):
         sent[0] = True
 
     sent = [False]
-    current = Field(where) if judge and not literal.is_set() else None
+    if not where:
+        raise Cancelled("Select an editable field")
+    current = Field(where)
+    can_submit = True
+    rolling = not fixed_text.is_set()
+
+    def interrupted():
+        return session.cancelled or paused.is_set() or stop.is_set() or down(27)
+
+    def correct(tail, new, context):
+        nonlocal rolling, can_submit
+        if not rolling:
+            return False
+        if interrupted():
+            raise Cancelled("Stopped")
+        if current.change(tail, new, context):
+            logging.info("Verified rolling correction")
+            return True
+        logging.info("Rolling correction skipped: %s", current.reason)
+        rolling = can_submit = False
+        if current.selecting or current.reason in (
+            "field-changed",
+            "selection-active",
+            "protected",
+            "focus-or-modifier",
+            "content-mismatch",
+            "native-mismatch",
+            "context-mismatch",
+        ):
+            raise Cancelled(
+                "The field, selection or text changed. Check the last words."
+            )
+        return False
 
     def change(tail, new):
-        if session.cancelled or paused.is_set() or stop.is_set():
+        nonlocal can_submit
+        if interrupted():
             raise Cancelled("Stopped")
         if current.change(tail, new):
             return True
+        can_submit = False
         logging.info("Edit check: %s", current.reason)
+        if current.selecting or current.reason == "selection-active":
+            raise Cancelled("Check the selection before continuing.")
         alerts.notify(
             "The field or text changed, or the editor could not confirm the range. No text was erased.",
             "Edit skipped",
@@ -217,20 +276,22 @@ def capture(model, session, indicator):
         return False
 
     def miss():
+        nonlocal can_submit
+        can_submit = False
         alerts.notify(
             "No matching earlier words in this recording. Try a longer phrase.",
             "No edit made",
         )
 
-    draft = Draft(send, change, judge if current else None, miss)
-    speech = Speech(model, rate, draft.feed, reference)
+    draft = Draft(send, change, None if literal.is_set() else judge, miss, correct)
+    speech = Speech(
+        model, rate, draft.feed, reference, draft.revise if rolling else None
+    )
 
     def drain():
         while not pending.empty():
             speech.add(*pending.get_nowait())
 
-    if not where:
-        raise Cancelled("Select an editable field")
     with (
         reference,
         sd.InputStream(
@@ -253,7 +314,7 @@ def capture(model, session, indicator):
         cue()
         latency = (time.perf_counter() - begin) * 1000
         logging.info("Mic started %.0f ms (%s)", latency, session.mode)
-        indicator.show(where)
+        indicator.show(where, session)
         if session.mode == "handsfree":
             state("speech", "Hands-free • Tap to stop")
         else:
@@ -267,17 +328,44 @@ def capture(model, session, indicator):
             if time.perf_counter() - begin > 300:
                 raise Cancelled("Five-minute safety limit")
             drain()
-            speech.run()
+            if model.ready():
+                speech.run()
             draft.tick()
             time.sleep(0.005)
-        indicator.hide()
+        if not session.submit:
+            indicator.hide()
         if session.cancelled:
             return
         release = time.perf_counter()
     drain()
+    # Even if released while the weights were loading, finish the buffered
+    # audio in the original field. Keep cancellation active during the wait.
+    while not model.ready():
+        if interrupted() or target() != where:
+            raise Cancelled("Stopped or focus changed")
+        if time.perf_counter() - release > 30:
+            model.close()
+            raise RuntimeError("Timed out loading Ultra")
+        time.sleep(0.008)
     speech.run(True)
     draft.flush()
     reference.clear()
+    if session.submit:
+
+        def blocked():
+            return interrupted() or not rotation.enabled.is_set()
+
+        if can_submit and current.submit(draft.written, blocked):
+            session.outcome = 1
+            logging.info("BNR1 turn submitted")
+        else:
+            session.outcome = -1
+            logging.info("BNR1 submit skipped")
+            if draft.written.strip():
+                alerts.notify(
+                    "Check the text and send manually. KnobTalk could not confirm the final draft.",
+                    "Send skipped",
+                )
     logging.info(
         "Finished. Final pass %.0f ms, output %s",
         (time.perf_counter() - release) * 1000,
@@ -288,6 +376,7 @@ def capture(model, session, indicator):
 def worker(icon):
     global playback, judge
     icon.visible = True
+    model = Recognizer()
     try:
         # WASAPI starts on this dedicated worker and needs its own COM apartment.
         com = c.windll.ole32.CoInitializeEx(None, 0)
@@ -300,20 +389,21 @@ def worker(icon):
         except Exception:
             logging.exception("Voice commands unavailable")
             literal.set()
-        model = load()
+        model.wake()
         # Warm up the GPU without opening a microphone or bundling any speech.
         model.recognize(np.zeros(16000, dtype=np.float32))
         logging.info(
-            "Ready. Provider %s. Input %s",
-            model.asr._encoder.get_providers()[0],
+            "Ready. Parakeet Ultra. Provider %s. Input %s",
+            "CUDAExecutionProvider",
             get_mic()["name"],
         )
+        model.released()
         ready()
         button = Button()
         indicator = Indicator(stop)
         threading.Thread(
             target=button.poll,
-            args=(stop, paused, down, target),
+            args=(stop, paused, down, target, rotation),
             daemon=True,
             name="Knob gestures",
         ).start()
@@ -325,7 +415,14 @@ def worker(icon):
             if was_paused != paused.is_set():
                 was_paused = paused.is_set()
                 ready()
-            if not button.requests.empty():
+            if button.requests.empty():
+                try:
+                    if model.sleep_if_idle() and not was_paused:
+                        state("ready", "Ready • Ultra sleeping until you dictate")
+                except Exception:
+                    logging.exception("Could not release Ultra")
+                    model.close()
+            else:
                 session = button.requests.get_nowait()
                 if was_paused or session.cancelled:
                     continue
@@ -342,6 +439,9 @@ def worker(icon):
                         "Dictation problem",
                     )
                 finally:
+                    model.released()
+                    if session.submit and not session.outcome:
+                        session.outcome = -1
                     indicator.hide()
                     if not session.done.is_set():
                         session.finish(True)
@@ -354,6 +454,7 @@ def worker(icon):
             "See status.log in the KnobTalk folder.", "Parakeet could not start"
         )
     finally:
+        model.close()
         if playback:
             playback.close()
         if com >= 0:

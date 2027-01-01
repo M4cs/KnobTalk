@@ -153,7 +153,40 @@ class Field:
             )
         )
 
-    def change(self, old, new=""):
+    def matches(self, text):
+        """Check the typed suffix without modifying the editor selection."""
+        if not text or not safe(self.where):
+            return False
+        try:
+            if self.native:
+                return native_matches(self.where[1], text)
+            if not self.focused():
+                return False
+            info, self.reason = range_before(self.automation.GetFocusedElement(), text)
+            return bool(info) and self.focused()
+        except Exception:
+            return False
+
+    def submit(self, text, cancelled):
+        """Send one Enter only after the editor exposes the final transcript."""
+        if not text.strip():
+            return False
+        for delay in (0.016, 0.024, 0.04, 0.06, 0.10, 0.15):
+            time.sleep(delay)
+            if cancelled() or not safe(self.where) or down(13):
+                return False
+            if self.matches(text):
+                if cancelled() or not safe(self.where) or down(13):
+                    return False
+                pair = (Input * 2)()
+                for i, event in enumerate(pair):
+                    event.type = 1
+                    event.data.kbd = Keyboard(13, 0, i * 2, 0, 0)
+                return user.SendInput(2, pair, c.sizeof(Input)) == 2
+        return False
+
+    def change(self, old, new="", context=""):
+        self.selecting = False
         if (
             not old
             or len(old) > 2400
@@ -166,7 +199,7 @@ class Field:
             return False
         try:
             if self.native:
-                if not native_matches(self.where[1], old):
+                if not native_matches(self.where[1], context + old):
                     self.reason = "native-mismatch"
                     return False
                 hwnd = self.where[1]
@@ -175,6 +208,7 @@ class Field:
                     return False
                 if not safe(self.where):
                     return False
+                self.selecting = True
                 gui.SendMessage(hwnd, wc.EM_SETSEL, pos - len(old), pos)
                 if gui.SendMessage(hwnd, wc.EM_GETSEL, 0, 0) & 0xFFFFFFFF != (
                     pos << 16
@@ -187,7 +221,7 @@ class Field:
                 if not self.focused():
                     self.reason = "field-changed"
                     return False
-                info, self.reason = range_before(self.element, old)
+                info, self.reason = range_before(self.element, context + old)
                 if info:
                     break
                 if self.reason in ("protected", "selection-active", "not-edit"):
@@ -195,10 +229,20 @@ class Field:
             if not info:
                 return False
             span, end, pattern = info
+            if context:
+                span = end.Clone()
+                span.MoveEndpointByUnit(0, 0, -len(old))
+                if (
+                    normalize(span.GetText(len(old) + 2) or "").casefold()
+                    != normalize(old).casefold()
+                ):
+                    self.reason = "context-mismatch"
+                    return False
             if not self.focused():
                 return False
             # GetSelection on the original Chromium pattern can retain the old
             # caret even after the renderer has applied the new selection.
+            self.selecting = True
             span.Select()
             self.reason = "selection-stale"
             for delay in (0.016, 0.024, 0.04, 0.06, 0.08, 0.10, 0.14, 0.18, 0.22):

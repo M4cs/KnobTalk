@@ -354,12 +354,52 @@ def resolve(text, prior, judge):
 
 
 class Draft:
-    def __init__(self, send, change, judge, miss=lambda: None):
+    def __init__(self, send, change, judge, miss=lambda: None, correct=None):
         self.send, self.change, self.judge, self.miss = send, change, judge, miss
+        self.correct = correct
+        self.locked = 0
         self.written = self.pending = ""
         self.undo = None
         self.last = 0
         self.scored = None
+
+    def revise(self, old, new):
+        """Re-parse only the changed tail, never replay a completed voice edit."""
+        raw = self.written + self.pending
+        if not old or not raw.endswith(old):
+            return False
+        cut = len(raw) - len(old)
+        if cut < self.locked:
+            return False
+        # If an edit phrase is still tentative, parse it again from its start.
+        pos = min(cut, len(self.written))
+        prefix = self.written[:pos]
+        tail = self.written[pos:]
+
+        class Boundary(Exception):
+            pass
+
+        def stop(*args):
+            raise Boundary
+
+        trial = Draft(lambda s: None, stop, self.judge, stop)
+        trial.written = prefix
+        trial.undo = self.undo
+        try:
+            trial.feed(raw[pos:cut] + new)
+        except Boundary:
+            return False
+        if not trial.written.startswith(prefix):
+            return False
+        replacement = trial.written[pos:]
+        if tail != replacement:
+            if replacement.startswith(tail):
+                self.send(replacement[len(tail) :])
+            elif not self.correct or not self.correct(tail, replacement, prefix[-64:]):
+                return False
+        self.written, self.pending = trial.written, trial.pending
+        self.scored, self.last, self.undo = trial.scored, trial.last, trial.undo
+        return True
 
     def append(self, s):
         if not self.written:
@@ -462,6 +502,7 @@ class Draft:
                     self.written[: -len(new)] if new else self.written
                 ) + old
             self.undo = None
+            self.locked = len(self.written)
             return
         if target is None:
             if (
@@ -474,6 +515,7 @@ class Draft:
                 self.append(text)
             return
         if target == self.written:
+            self.locked = len(self.written)
             self.miss()
             return
         pos = 0
@@ -494,3 +536,4 @@ class Draft:
             self.append(new)
         else:
             logging.info("Voice edit skipped, field unverifiable")
+        self.locked = len(self.written)

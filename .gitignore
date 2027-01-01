@@ -3,6 +3,8 @@
 venv/
 lib/
 model/
+ultra/
+rotation.txt
 voice/
 weights/
 intent/

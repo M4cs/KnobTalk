@@ -8,7 +8,7 @@ The recording indicator floats above the active display without taking focus. A 
 
 ## Quick start
 
-You need 64-bit Windows 10 or 11, a working microphone, an NVIDIA GPU with CUDA 12 and cuDNN 9, OpenGL 3.3, [uv](https://docs.astral.sh/uv/), and Windows curl. Setup uses Python 3.13 and downloads about 1.5 GB of model files plus Python packages. Keep the folder in a writable location.
+You need 64-bit Windows 10 or 11, a working microphone, an NVIDIA GPU with CUDA 12 and cuDNN 9, OpenGL 3.3, [uv](https://docs.astral.sh/uv/), and Windows curl. Setup uses Python 3.13 and downloads about 1.3 GB of model files plus Python packages. Keep the folder in a writable location.
 
 ```powershell
 git clone https://github.com/M4cs/KnobTalk.git
@@ -28,6 +28,18 @@ The app looks for CUDA and cuDNN under Program Files and on PATH. For a custom i
 
 Right-click the tray icon to pause, toggle recording sounds, disable playback filtering, switch off spoken edits or quit. Quit releases the model and GPU resources. See [Instructions.txt](Instructions.txt) for timings and troubleshooting.
 
+## Rolling corrections
+
+KnobTalk waits for two matching partial predictions, then types stable words. As you continue, it can revise the last eight words of the current speech segment and reconcile them when you pause or stop. It checks the actual text and focus before replacing a suffix. Editors with limited accessibility support may skip corrections. **Rolling corrections** and **Spoken edits** have separate tray switches.
+
+## Turn to send on the BNR1
+
+With F24 on press and volume on rotation, select **Calibrate BNR1 rotation** in the tray. Hold the knob, turn clockwise as far as you want for confirmation and release. Calibration saves just the step count to `rotation.txt` and enables **Turn to send**. It uses the BNR1 consumer-control interface with USB ID `4249:4287`.
+
+During a hold, turn clockwise to fill the ring. Turn back to unwind it or release early to leave your draft unsent. **Filling the ring stops recording immediately.** KnobTalk finishes the transcript, checks that it matches the text at the caret, then issues one Enter keypress. A mint check means Windows accepted the keypress. An amber dash means KnobTalk skipped it. The destination decides what Enter does, including sending everything in the field or adding a newline. Avoid shells and other fields where Enter could run a command.
+
+While the feature is active, Windows volume hotkeys are reserved during a hold. Only steps from the BNR1 count toward sending. Normal volume returns on release. Hands-free mode stays tap-to-stop. The tray switches last until restart. Recalibrating changes the saved threshold.
+
 ## Spoken edits
 
 Keep the original text and the edit in one recording. Pause briefly after a command. Edits apply to the most recent matching words from that recording.
@@ -44,9 +56,13 @@ Keep the original text and the edit in one recording. Pause briefly after a comm
 
 KnobTalk uses Windows accessibility APIs to check the text at the caret before making an edit. Some applications expose incomplete text or selection information. When verification fails, the edit is skipped. Keep the caret still during dictation and review important text. Switch off spoken edits to dictate command phrases literally.
 
+## Idle GPU memory
+
+After 60 seconds without dictation, KnobTalk drops the model weights and keeps its local CUDA runtime ready. The next hold or double-tap reloads the weights. Speak after the cue as usual. The first text may take a few extra seconds to appear. Audio buffers in memory while Ultra wakes, including for short recordings released before it finishes loading. The microphone and the ring run separately from model loading.
+
 ## What runs locally
 
-- [NVIDIA Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) runs through [onnx-asr](https://github.com/istupakov/onnx-asr) and ONNX Runtime CUDA using the [mixed FP16 conversion](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx) by istupakov. The model is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- [Moondream Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) is a post-trained version of [NVIDIA Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). KnobTalk runs the [mixed precision ONNX export](https://huggingface.co/beshkenadze/parakeet-ultra-onnx) by beshkenadze based on Olicorne, with the [istupakov audio preprocessor](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx) through [onnx-asr](https://github.com/istupakov/onnx-asr) and ONNX Runtime CUDA.
 - [Silero VAD](https://github.com/snakers4/silero-vad) checks for speech on the CPU. [MiniLM](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) scores likely English edit commands alongside parsing rules. Model weights stay outside Git.
 - When **Reduce headphone bleed** is enabled, KnobTalk uses Windows playback as an in-memory echo reference during recording. Video speech can still leak through. The app does not change playback volume.
 - The app uses the default Windows recording device and chooses the louder channel on stereo inputs. Restart after changing devices.
@@ -62,7 +78,7 @@ Run the offline tests from a configured checkout. The tests use simulated edits 
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-The main entry point is `knobtalk.pyw`. Gesture handling lives in `gestures.py`, audio and recognition in `bleed.py`, `voice_gate.py`, `engine.py` and `live.py`, and spoken editing in `decide.py` and `verify.py`. The overlay uses `indicator.py`, `flow.frag` and `ring.frag`.
+The main entry point is `knobtalk.pyw`. Gesture handling lives in `gestures.py` and `rotation.py`, audio and recognition in `bleed.py`, `voice_gate.py`, `engine.py`, `recognizer.py` and `live.py`, and spoken editing in `decide.py` and `verify.py`. The overlay uses `indicator.py`, `flow.frag` and `ring.frag`.
 
 ## Removing KnobTalk
 

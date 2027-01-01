@@ -110,13 +110,14 @@ class Fluid:
             self.output.release()
         self.output = self.ctx.simple_framebuffer(size, components=4, dtype="f1")
 
-    def frame(self, clock, energy, bands, dt, reveal=1.0):
+    def frame(self, clock, energy, bands, dt, reveal=1.0, turn=(0.0, 0.0, 0.0)):
         for program in (self.flow, self.final):
             program["clock"] = clock
             program["energy"] = energy
             program["voice"] = bands
         self.flow["dt"] = min(0.034, dt)
         self.final["reveal"] = reveal
+        self.final["turn"] = turn
 
         def run(kind, src, dst):
             src.color_attachments[0].use(0)
@@ -187,13 +188,15 @@ class Indicator:
     def __init__(self, stop):
         self.stop = stop
         self.where = None
+        self.session = None
         self.samples = None
         self.wake = threading.Event()
         self.ready = threading.Event()
         self.stats = None
         threading.Thread(target=self._window, daemon=True, name="Voice vortex").start()
 
-    def show(self, where):
+    def show(self, where, session=None):
+        self.session = session
         self.where = where
         self.wake.set()
 
@@ -253,6 +256,7 @@ class Indicator:
                 start = deadline = prev = time.perf_counter()
                 frames = 0
                 opacity = 0.0
+                morph = progress = verdict = 0.0
                 fade_out = None
                 while not self.stop.is_set():
                     if self.where is not None and self.where != where:
@@ -262,21 +266,32 @@ class Indicator:
                     dt = min(0.05, now - prev) if frames else 1 / 60
                     prev = now
                     controls = meter.update(self.samples, dt)
+                    take = self.session
+                    amount = take.progress if take else 0.0
+                    result = take.outcome if take else 0
+                    morph += (float(amount > 0) - morph) * (1 - math.exp(-dt * 17))
+                    progress += (amount - progress) * (1 - math.exp(-dt * 36))
+                    if amount >= 1:
+                        progress = 1.0
+                    verdict += (result - verdict) * (1 - math.exp(-dt * 18))
                     if self.where is None:
                         if fade_out is None:
-                            fade_out = now
+                            fade_out = now + (0.36 if result else 0)
                             exit_level = opacity
-                        u = min(1.0, (now - fade_out) / 0.88)
+                        u = min(1.0, max(0.0, (now - fade_out) / 0.88))
                         opacity = exit_level * (1.0 - u * u * (3.0 - 2.0 * u))
                         if u >= 1.0:
                             break
                     elif fade_out is not None:
                         fade_out = None
+                        morph = progress = verdict = 0.0
                         start = now - 0.18 * (1 - math.sqrt(1 - opacity))
                     else:
                         fade = min(1.0, (now - start + 0.012) / 0.18)
                         opacity = fade * (2.0 - fade)
-                    pixels = fluid.frame(*controls, dt, opacity)
+                    pixels = fluid.frame(
+                        *controls, dt, opacity, (morph, progress, verdict)
+                    )
                     surface.present(hwnd, pos, pixels)
                     if frames % 60 == 0:
                         gui.SetWindowPos(
