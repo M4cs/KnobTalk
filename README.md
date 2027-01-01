@@ -28,6 +28,21 @@ The app looks for CUDA and cuDNN under Program Files and on PATH. For a custom i
 
 Right-click the tray icon to pause, toggle recording sounds, disable playback filtering, switch off spoken edits or quit. Quit releases the model and GPU resources. See [Instructions.txt](Instructions.txt) for timings and troubleshooting.
 
+## Optional Rust speech worker
+
+The Windows app manages the microphone, overlay, gestures and editing in Python. The Rust worker runs Parakeet Ultra with [parakeet-rs](https://github.com/altunenes/parakeet-rs) and a private [ONNX Runtime 1.32 CUDA 12 build](https://github.com/microsoft/onnxruntime/releases/tag/v1.32.0). It runs the encoder on CUDA and the small token decoder on two CPU threads. The Python worker remains available for compatibility.
+
+After normal setup, quit KnobTalk and use a recent stable Rust toolchain for Windows x64 MSVC with the Visual Studio C++ build tools. Use a compatible CUDA 12 installation and cuDNN 9. The installer downloads about 465 MB of verified runtime archives plus the locked Rust dependencies. It places the native executable and its supporting DLLs in the local `runtime` directory. It leaves system libraries and PATH unchanged.
+
+```powershell
+.\.venv\Scripts\python.exe native\install_native.py
+.\launch.cmd
+```
+
+KnobTalk automatically uses the worker when installed. Check `status.log` for `Ultra ready on CUDA (Rust)`. If it cannot start or decode, KnobTalk retries with Python. To force Python, quit and run `$env:KNOBTALK_ENGINE = "python"` in PowerShell before launching from that shell. Both workers use the same idle timer and local anonymous pipes.
+
+See [the benchmark and reproduction instructions](native/BENCHMARK.md).
+
 ## Rolling corrections
 
 KnobTalk waits for two matching partial predictions, then types stable words. As you continue, it can revise the last eight words of the current speech segment and reconcile them when you pause or stop. It checks the actual text and focus before replacing a suffix. Editors with limited accessibility support may skip corrections. **Rolling corrections** and **Spoken edits** have separate tray switches.
@@ -39,6 +54,8 @@ With F24 on press and volume on rotation, select **Calibrate BNR1 rotation** in 
 During a hold, turn clockwise to fill the ring. Turn back to unwind it or release early to leave your draft unsent. **Filling the ring stops recording immediately.** KnobTalk finishes the transcript, checks that it matches the text at the caret, then issues one Enter keypress. A mint check means Windows accepted the keypress. An amber dash means KnobTalk skipped it. The destination decides what Enter does, including sending everything in the field or adding a newline. Avoid shells and other fields where Enter could run a command.
 
 While the feature is active, Windows volume hotkeys are reserved during a hold. Only steps from the BNR1 count toward sending. Normal volume returns on release. Hands-free mode stays tap-to-stop. The tray switches last until restart. Recalibrating changes the saved threshold.
+
+In Discord desktop, the caret range can cross the message box boundary. If that check fails, KnobTalk can confirm an exact whole-draft match in the same focused, writable Discord textbox with a collapsed selection. This fallback only applies when sending.
 
 ## Spoken edits
 
@@ -62,7 +79,7 @@ After 60 seconds without dictation, KnobTalk drops the model weights and keeps i
 
 ## What runs locally
 
-- [Moondream Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) is a post-trained version of [NVIDIA Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). KnobTalk runs the [mixed precision ONNX export](https://huggingface.co/beshkenadze/parakeet-ultra-onnx) by beshkenadze based on Olicorne, with the [istupakov audio preprocessor](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx) through [onnx-asr](https://github.com/istupakov/onnx-asr) and ONNX Runtime CUDA.
+- [Moondream Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) is a post-trained version of [NVIDIA Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Both workers use the [mixed precision ONNX export](https://huggingface.co/beshkenadze/parakeet-ultra-onnx) by beshkenadze based on Olicorne. The Python worker uses the [istupakov audio preprocessor](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx) through [onnx-asr](https://github.com/istupakov/onnx-asr).
 - [Silero VAD](https://github.com/snakers4/silero-vad) checks for speech on the CPU. [MiniLM](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) scores likely English edit commands alongside parsing rules. Model weights stay outside Git.
 - When **Reduce headphone bleed** is enabled, KnobTalk uses Windows playback as an in-memory echo reference during recording. Video speech can still leak through. The app does not change playback volume.
 - The app uses the default Windows recording device and chooses the louder channel on stereo inputs. Restart after changing devices.

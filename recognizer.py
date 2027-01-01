@@ -3,6 +3,7 @@
 import gc
 import json
 import logging
+import os
 import queue
 import struct
 import subprocess
@@ -13,6 +14,7 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parent
+NATIVE = ROOT / "runtime" / "knobtalk-asr.exe"
 IDLE_SECONDS = 60
 HEADER = struct.Struct("<i")
 LOAD, SLEEP = -1, 0
@@ -58,16 +60,24 @@ def reader(pipe, replies):
 class Recognizer:
     """Single client, one outstanding request. Anonymous pipes stay on this PC."""
 
-    def __init__(self):
+    def __init__(self, native=None):
         self.process = None
+        self.native = (
+            (NATIVE.is_file() and os.getenv("KNOBTALK_ENGINE") != "python")
+            if native is None
+            else native
+        )
         self.state = "idle"
         self.last_use = time.monotonic()
 
     def _start(self):
-        args = [str(Path(sys.executable).with_name("python.exe")), "-I"]
-        if sys.flags.no_site:
-            args.append("-S")
-        args.append(str(ROOT / "recognizer.py"))
+        if self.native:
+            args = [str(NATIVE)]
+        else:
+            args = [str(Path(sys.executable).with_name("python.exe")), "-I"]
+            if sys.flags.no_site:
+                args.append("-S")
+            args.append(str(ROOT / "recognizer.py"))
         self.process = subprocess.Popen(
             args,
             cwd=ROOT,
@@ -105,24 +115,43 @@ class Recognizer:
             raise RuntimeError("Parakeet helper unavailable")
         return value
 
+    def _fallback(self):
+        self.close()
+        self.native = False
+        log.warning("Rust ASR unavailable, switching to Python for this run")
+        self.wake()
+
     def wake(self):
         if self.process is not None and self.process.poll() is not None:
             self.close()
         if self.state == "idle":
             self.started = time.monotonic()
-            if self.process is None:
-                self._start()
-            self._send(LOAD)
+            try:
+                if self.process is None:
+                    self._start()
+                self._send(LOAD)
+            except OSError:
+                if not self.native:
+                    raise
+                self._fallback()
+                return
             self.state = "loading"
 
     def ready(self, wait=False):
         if self.state == "loading" and (wait or not self.replies.empty()):
-            if self._receive() != "ready":
-                self.close()
-                raise RuntimeError("Parakeet did not load")
+            try:
+                if self._receive() != "ready":
+                    self.close()
+                    raise RuntimeError("Parakeet did not load")
+            except RuntimeError:
+                if not self.native:
+                    raise
+                self._fallback()
+                return self.ready(wait)
             self.state = "ready"
             log.info(
-                "Ultra ready on CUDA in %.0f ms",
+                "Ultra ready on CUDA (%s) in %.0f ms",
+                "Rust" if self.native else "Python",
                 (time.monotonic() - self.started) * 1000,
             )
         return self.state == "ready"
@@ -130,8 +159,14 @@ class Recognizer:
     def recognize(self, audio):
         if not self.ready(wait=True):
             raise RuntimeError("Parakeet was not started")
-        self._send(audio.nbytes, memoryview(audio).cast("B"))
-        return self._receive()
+        try:
+            self._send(audio.nbytes, memoryview(audio).cast("B"))
+            return self._receive()
+        except (OSError, RuntimeError):
+            if not self.native:
+                raise
+            self._fallback()
+            return self.recognize(audio)
 
     def released(self):
         self.last_use = time.monotonic()

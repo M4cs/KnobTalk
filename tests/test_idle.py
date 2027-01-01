@@ -12,7 +12,7 @@ from recognizer import HEADER, LOAD, SLEEP, Recognizer
 
 class Idle(unittest.TestCase):
     def setUp(self):
-        self.model = Recognizer()
+        self.model = Recognizer(native=False)
         self.model.process = Mock(stdin=io.BytesIO())
         self.model.process.poll.return_value = None
         self.model.replies = queue.Queue()
@@ -51,3 +51,24 @@ class Idle(unittest.TestCase):
             self.model.recognize(np.zeros(320, dtype=np.float32))
         self.assertIsNone(self.model.process)
         self.assertEqual(self.model.state, "idle")
+
+    def test_native_failure_replays_buffer_once(self):
+        self.model.native = True
+        self.model.replies.put(None)
+        audio = np.array([0.1, -0.1], dtype=np.float32)
+
+        def fallback_start():
+            self.assertFalse(self.model.native)
+            self.model.process = Mock(stdin=io.BytesIO())
+            self.model.replies = queue.Queue()
+            self.model.replies.put("ready")
+            self.model.replies.put("Fallback.")
+
+        with patch.object(self.model, "_start", side_effect=fallback_start) as start:
+            with self.assertLogs("recognizer", level="WARNING"):
+                self.assertEqual(self.model.recognize(audio), "Fallback.")
+            start.assert_called_once()
+        self.assertEqual(
+            self.model.process.stdin.getvalue(),
+            HEADER.pack(LOAD) + HEADER.pack(audio.nbytes) + audio.tobytes(),
+        )

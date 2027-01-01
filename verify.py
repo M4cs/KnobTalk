@@ -1,8 +1,11 @@
 """Only erase an exact, verified suffix at a collapsed editable caret."""
 
 import ctypes as c
+from pathlib import Path
 
 import comtypes.client as cc
+import win32api
+import win32process
 
 u = cc.GetModule("UIAutomationCore.dll")
 import win32con as wc
@@ -72,6 +75,57 @@ def safe(where):
     return target() == where and not any(
         down(k) for k in (1, 2, 16, 17, 18, 27, 91, 92)
     )
+
+
+def discord_window(hwnd):
+    _, pid = win32process.GetWindowThreadProcessId(hwnd)
+    process = win32api.OpenProcess(0x1000, False, pid)
+    try:
+        name = c.create_unicode_buffer(1024)
+        size = c.c_uint(len(name))
+        if not c.windll.kernel32.QueryFullProcessImageNameW(
+            c.c_void_p(int(process)), 0, name, c.byref(size)
+        ):
+            return False
+        return Path(name.value).name.casefold() in (
+            "discord.exe",
+            "discordptb.exe",
+            "discordcanary.exe",
+        )
+    finally:
+        process.Close()
+
+
+def discord_draft_matches(el, text):
+    """Discord's Chromium text range can include content outside the composer.
+    Require an exact whole draft and a single collapsed selection instead.
+    This never grants permission to select or replace text.
+    """
+    if (
+        not text.strip()
+        or el.CurrentIsPassword
+        or not el.CurrentIsEnabled
+        or not el.CurrentHasKeyboardFocus
+        or el.CurrentControlType != u.UIA_EditControlTypeId
+        or el.CurrentAriaRole != "textbox"
+        or el.CurrentFrameworkId != "Chrome"
+    ):
+        return False
+    raw = el.GetCurrentPattern(u.UIA_TextPatternId)
+    value = el.GetCurrentPattern(u.UIA_ValuePatternId)
+    if not raw or not value:
+        return False
+    sel = raw.QueryInterface(u.IUIAutomationTextPattern).GetSelection()
+    if not sel or sel.Length != 1:
+        return False
+    caret = sel.GetElement(0)
+    if caret.CompareEndpoints(0, caret, 1) != 0:
+        return False
+    draft = value.QueryInterface(u.IUIAutomationValuePattern)
+    if draft.CurrentIsReadOnly:
+        return False
+    # Ignore Slate boundary markers only at the outer edges.
+    return same((draft.CurrentValue or "").strip("\u200b\ufeff"), text)
 
 
 def range_before(el, text):
@@ -159,30 +213,53 @@ class Field:
             return False
         try:
             if self.native:
+                self.reason = "native-mismatch"
                 return native_matches(self.where[1], text)
             if not self.focused():
+                self.reason = "field-changed"
                 return False
-            info, self.reason = range_before(self.automation.GetFocusedElement(), text)
-            return bool(info) and self.focused()
-        except Exception:
+            el = self.automation.GetFocusedElement()
+            if not self.automation.CompareElements(el, self.element):
+                self.reason = "field-changed"
+                return False
+            info, self.reason = range_before(el, text)
+            if info:
+                return self.focused()
+            if self.reason in (
+                "short-range",
+                "content-mismatch",
+                "empty-range",
+            ) and discord_window(self.where[0]):
+                if discord_draft_matches(el, text):
+                    self.reason = "discord-draft"
+                    return self.focused()
+            return False
+        except Exception as exc:
+            self.reason = "provider-" + type(exc).__name__
             return False
 
     def submit(self, text, cancelled):
         """Send one Enter only after the editor exposes the final transcript."""
         if not text.strip():
+            self.reason = "empty-draft"
             return False
         for delay in (0.016, 0.024, 0.04, 0.06, 0.10, 0.15):
             time.sleep(delay)
             if cancelled() or not safe(self.where) or down(13):
+                self.reason = "cancelled-or-modifier"
                 return False
             if self.matches(text):
                 if cancelled() or not safe(self.where) or down(13):
+                    self.reason = "cancelled-or-modifier"
                     return False
                 pair = (Input * 2)()
                 for i, event in enumerate(pair):
                     event.type = 1
                     event.data.kbd = Keyboard(13, 0, i * 2, 0, 0)
-                return user.SendInput(2, pair, c.sizeof(Input)) == 2
+                if user.SendInput(2, pair, c.sizeof(Input)) == 2:
+                    return True
+                self.reason = "input-blocked"
+                return False
         return False
 
     def change(self, old, new="", context=""):

@@ -83,6 +83,14 @@ filter or spoken edits for this run. Quit releases GPU memory.
 Escape or a change of foreground window cancels pending text.
 Already typed words stay in place. Both modes stop after five minutes.
 
+Speech worker
+  If the optional Rust helper is installed, KnobTalk uses it first.
+  Check status.log for the active backend. The Python helper is
+  available if the Rust helper cannot start or process a request.
+  In Discord desktop, sending can also verify the entire draft when
+  the caret range is unavailable. It still requires the same focused,
+  editable textbox with no selection.
+
 Idle GPU memory
   Ultra unloads its weights after one minute without dictation.
   The local speech helper keeps CUDA initialized. Speak after the cue

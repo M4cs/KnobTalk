@@ -4,6 +4,8 @@ venv/
 lib/
 model/
 ultra/
+runtime/
+native/target/
 rotation.txt
 voice/
 weights/

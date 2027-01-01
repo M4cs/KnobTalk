@@ -360,7 +360,10 @@ def capture(model, session, indicator):
             logging.info("BNR1 turn submitted")
         else:
             session.outcome = -1
-            logging.info("BNR1 submit skipped")
+            logging.info(
+                "BNR1 submit skipped (%s)",
+                current.reason if can_submit else "edit-skipped",
+            )
             if draft.written.strip():
                 alerts.notify(
                     "Check the text and send manually. KnobTalk could not confirm the final draft.",
