@@ -2,6 +2,7 @@ use crate::{
     cpu::*,
     dsp::*,
     edits::*,
+    gesture::{Action, press_enter},
     gpu::Worker,
     state::*,
     verify::{Delivery, Field},
@@ -297,38 +298,6 @@ struct Engine {
     judge: Option<Judge>,
     asr: Option<Worker>,
     pending: Option<Pending>,
-    confirm: Option<Confirmation>,
-}
-struct Confirmation {
-    take: Arc<Take>,
-    field: Field,
-    written: String,
-    blocked: bool,
-}
-impl Confirmation {
-    fn finish(self, app: &App) {
-        let t = &self.take;
-        if t.status() == SEND {
-            let ok = !self.blocked
-                && !app.stopped()
-                && !app.flag(PAUSE)
-                && app.flag(TURN)
-                && self.field.submit(&self.written).is_ok();
-            t.result.store(if ok { 1 } else { -1 }, SeqCst);
-            if !ok {
-                app.notify(
-                    "Send skipped",
-                    "Check the original field and text before sending.",
-                )
-            }
-            log(format!("Turn submit {ok}"));
-        } else if t.result.load(SeqCst) < 0 {
-            app.notify(
-                "Send skipped",
-                "Return to the original field before turning to send.",
-            );
-        }
-    }
 }
 impl Engine {
     fn dictate(&mut self, app: &App, t: &Arc<Take>, rx: Receiver<Block>, flags: u32) -> Result<()> {
@@ -346,7 +315,6 @@ impl Engine {
         let mut d = Draft::default();
         let mut written = String::new();
         let mut first = true;
-        let mut blocked = false;
         let mut review = false;
         let mut retry = Instant::now();
         let mut roll = flags & ROLL != 0;
@@ -407,7 +375,6 @@ impl Engine {
                     "Edit skipped",
                     "Couldn't match the requested words in this recording.",
                 );
-                blocked = true;
                 d.missed = false
             }
             if written != d.text && !review && (end || Instant::now() >= retry) {
@@ -423,7 +390,6 @@ impl Engine {
                     }
                     if alt.text.starts_with(&written) {
                         roll = false;
-                        blocked = true;
                         d = alt;
                         log("Rolling correction skipped, append only");
                         outcome = field.deliver(&written, &d.text)
@@ -454,9 +420,6 @@ impl Engine {
                     break;
                 }
                 if written != d.text {
-                    if t.status() == SEND {
-                        t.result.store(-1, SeqCst)
-                    }
                     *app.held.lock().unwrap() = Some(d.text);
                     self.pending = Some(Pending {
                         field,
@@ -465,23 +428,11 @@ impl Engine {
                         since: Instant::now(),
                     });
                     app.notify("Draft held for 5 minutes",if review{
-                        "Check the draft from the tray. No message was sent."
+                        "Check the draft from the tray. Some words may be missing."
                     }else{
                         "Return to the original field to finish typing. You can also review the draft from the tray."
                     });
                     log("Draft held in memory");
-                } else {
-                    let confirm = Confirmation {
-                        take: t.clone(),
-                        field,
-                        written,
-                        blocked,
-                    };
-                    if t.armed.load(SeqCst) && t.status() == FINISH {
-                        self.confirm = Some(confirm);
-                    } else {
-                        confirm.finish(app)
-                    }
                 }
                 break;
             }
@@ -493,7 +444,7 @@ impl Engine {
         Ok(())
     }
 }
-pub fn run(app: Arc<App>, rx: Receiver<Arc<Take>>) -> Result<()> {
+pub fn run(app: Arc<App>, rx: Receiver<Action>) -> Result<()> {
     unsafe {
         windows::Win32::System::Com::CoInitializeEx(
             None,
@@ -517,8 +468,8 @@ pub fn run(app: Arc<App>, rx: Receiver<Arc<Take>>) -> Result<()> {
         judge,
         asr: Some(m),
         pending: None,
-        confirm: None,
     };
+    let mut waiting: Option<Arc<Take>> = None;
     let mut last = Instant::now();
     log(format!(
         "Ready. Rust Parakeet Ultra CUDA, edits {}, threshold {}",
@@ -527,12 +478,29 @@ pub fn run(app: Arc<App>, rx: Receiver<Arc<Take>>) -> Result<()> {
     ));
     app.set("Ready");
     while !app.stopped() {
-        match rx.recv_timeout(Duration::from_millis(if engine.confirm.is_some() {
+        match rx.recv_timeout(Duration::from_millis(if waiting.is_some() {
             24
         } else {
             160
         })) {
-            Ok(t) => {
+            Ok(Action::Enter(t)) => {
+                // Even a failed edit, an empty recording or a held draft must
+                // leave the explicit keystroke independent of text verification.
+                let ok = press_enter();
+                t.result.store(if ok { 1 } else { -1 }, SeqCst);
+                t.armed.store(false, SeqCst);
+                if !ok {
+                    app.notify(
+                        "Enter unavailable",
+                        "Windows could not deliver the Enter keypress.",
+                    );
+                }
+                log(format!("Turn Enter injected {ok}"));
+                waiting = None;
+                *app.current.lock().unwrap() = None;
+                app.set("Ready");
+            }
+            Ok(Action::Record(t)) => {
                 if t.status() != RECORD || app.stopped() {
                     continue;
                 }
@@ -541,7 +509,6 @@ pub fn run(app: Arc<App>, rx: Receiver<Arc<Take>>) -> Result<()> {
                 if let Some(p) = &mut engine.pending {
                     p.auto = false;
                 }
-                engine.confirm = None;
                 *app.current.lock().unwrap() = Some(t.clone());
                 app.set("Listening");
                 let flags = app.flags.load(SeqCst);
@@ -561,7 +528,10 @@ pub fn run(app: Arc<App>, rx: Receiver<Arc<Take>>) -> Result<()> {
                 if !t.mic.load(SeqCst) && t.start.elapsed().as_millis() > 100 {
                     app.notify("Microphone unavailable", "Check your default input device.")
                 }
-                if engine.confirm.is_none() {
+                // Keep the ring available for the whole post-stop window,
+                // including when the final transcript is held for review.
+                waiting = (t.status() == FINISH && t.armed.load(SeqCst)).then(|| t.clone());
+                if waiting.is_none() && t.status() != SEND {
                     t.armed.store(false, SeqCst);
                     *app.current.lock().unwrap() = None;
                 }
@@ -571,7 +541,7 @@ pub fn run(app: Arc<App>, rx: Receiver<Arc<Take>>) -> Result<()> {
                     "Finished"
                 });
                 last = Instant::now();
-                app.set(if engine.confirm.is_some() {
+                app.set(if waiting.is_some() {
                     "Ready • Turn to send"
                 } else {
                     "Ready"
@@ -579,13 +549,8 @@ pub fn run(app: Arc<App>, rx: Receiver<Arc<Take>>) -> Result<()> {
             }
             Err(RecvTimeoutError::Disconnected) => break,
             _ => {
-                if engine
-                    .confirm
-                    .as_ref()
-                    .is_some_and(|c| c.take.status() != FINISH || !c.take.armed.load(SeqCst))
-                {
-                    let c = engine.confirm.take().unwrap();
-                    c.finish(&app);
+                if waiting.as_ref().is_some_and(|t| !t.armed.load(SeqCst)) {
+                    waiting = None;
                     *app.current.lock().unwrap() = None;
                     app.set("Ready");
                 }

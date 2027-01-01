@@ -62,9 +62,7 @@ To set the distance, select **Calibrate BNR1 rotation** in the tray. Turn clockw
 - **Turn back** to unwind partial progress. With the legacy mapping, Windows volume hotkeys are reserved during recording, calibration and the 10-second window, plus a brief delay to absorb trailing steps. F23 / F22 mode leaves system volume keys available.
 - **Soft dial ticks** rise in pitch as you advance and sound lower when you unwind. The last click means the dial filled. Check the ring for the send result. This setting persists independently of the recording cue.
 
-Return to the original field before filling the dial. The app checks the final text, then issues one Enter keypress. A mint check means Windows accepted the keypress. An amber dash means it was skipped. The destination decides what Enter does, including sending everything in the field or adding a newline. Avoid shells and other fields where Enter could run a command. Other tray switches last until restart.
-
-In Discord desktop, the caret range can cross the message box boundary. If that check fails, KnobTalk can confirm an exact whole-draft match in the same focused, writable Discord textbox with a collapsed selection. This fallback only applies when sending.
+**Completing the dial presses Enter once in the foreground app.** KnobTalk finishes its last transcription pass first. Keep the intended window active until the check appears. Enter works independently of the original editor, caret, transcript and edit results, even if the draft is empty, partial or held in the tray. Dictation and corrections still target the original field. A mint check means Windows accepted the keyboard input. An amber dash means injection failed. The app decides what Enter does. Held modifiers apply, and Enter can submit an unrelated message, confirm a dialog or run a terminal command.
 
 ## Spoken edits
 
@@ -108,7 +106,7 @@ Start-Process .\KnobTalk.exe -ArgumentList '--preview' -Wait
 Get-Content .\status.log -Tail 10
 ```
 
-The application starts in [main.rs](native/src/main.rs). [gesture.rs](native/src/gesture.rs) handles F24 and the BNR1 consumer-control interface. [audio.rs](native/src/audio.rs) and [dsp.rs](native/src/dsp.rs) process local audio. [edits.rs](native/src/edits.rs) maintains the draft and [verify.rs](native/src/verify.rs) checks the target before replacing text or sending. [overlay.rs](native/src/overlay.rs) compiles the two embedded fragment shaders at startup.
+The application starts in [main.rs](native/src/main.rs). [gesture.rs](native/src/gesture.rs) handles F24, rotation and the Enter keypress. [audio.rs](native/src/audio.rs) and [dsp.rs](native/src/dsp.rs) process local audio. [edits.rs](native/src/edits.rs) maintains the draft and [verify.rs](native/src/verify.rs) checks the target before replacing text. [overlay.rs](native/src/overlay.rs) compiles the two embedded fragment shaders at startup.
 
 ## Removing KnobTalk
 

@@ -198,6 +198,13 @@ impl Drop for Dial {
     }
 }
 
+// The worker consumes these in order so a turn can never overtake the
+// final dictation pass or be dropped by a later tap.
+pub enum Action {
+    Record(Arc<Take>),
+    Enter(Arc<Take>),
+}
+
 const AFTER_STOP_MS: u64 = 10_000;
 #[derive(Default)]
 struct Button {
@@ -220,7 +227,7 @@ impl Button {
         disabled: bool,
         steps: u32,
         limit: u32,
-    ) -> Option<Arc<Take>> {
+    ) -> Option<Action> {
         let rising = held && !self.pressed;
         self.pressed = held;
         let tap = rising
@@ -248,8 +255,9 @@ impl Button {
             } else {
                 t.steps.store(steps, SeqCst);
                 if steps >= limit {
-                    finish_turn(t, focus);
-                    self.after = None;
+                    let (_, take) = self.after.take().unwrap();
+                    take.finish(SEND);
+                    return Some(Action::Enter(take));
                 }
                 return None;
             }
@@ -272,8 +280,9 @@ impl Button {
             } else if can_turn {
                 t.steps.store(steps, SeqCst);
                 if steps >= limit {
-                    finish_turn(t, focus);
-                    self.active = None;
+                    let take = self.active.take().unwrap();
+                    take.finish(SEND);
+                    return Some(Action::Enter(take));
                 }
             }
             return None;
@@ -281,18 +290,32 @@ impl Button {
         if tap && let Some(w) = focus {
             let t = Take::new(w, limit);
             self.active = Some(t.clone());
-            return Some(t);
+            return Some(Action::Record(t));
         }
         None
     }
 }
-fn finish_turn(t: &Take, focus: Option<Target>) {
-    if focus == Some(t.target) {
-        t.finish(SEND)
-    } else {
-        t.result.store(-1, SeqCst);
-        t.armed.store(false, SeqCst);
-        t.finish(FINISH)
+// A complete dial is a physical-key equivalent. Do not read the
+// foreground field, the transcript or the current keyboard modifiers here.
+fn enter_pair() -> [INPUT; 2] {
+    [0, KEYEVENTF_KEYUP].map(|flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_RETURN,
+                wScan: 0x1c,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    })
+}
+pub fn press_enter() -> bool {
+    let pair = enter_pair();
+    unsafe {
+        let sent = SendInput(2, pair.as_ptr(), size_of::<INPUT>() as _);
+        // If Windows accepted only key-down, release it without repeating the press.
+        sent == 2 || (sent == 1 && SendInput(1, &pair[1], size_of::<INPUT>() as _) == 1)
     }
 }
 const CW: usize = 6204;
@@ -315,7 +338,7 @@ fn release_keys() {
         UnregisterHotKey(null_mut(), CCW as i32);
     }
 }
-pub fn poll(app: Arc<App>, tx: Sender<Arc<Take>>) {
+pub fn poll(app: Arc<App>, tx: Sender<Action>) {
     let start = Instant::now();
     let reserved = unsafe { RegisterHotKey(null_mut(), 6201, MOD_NOREPEAT, 0x87) } != 0;
     log(format!("F24 reserved {reserved}"));
@@ -459,7 +482,7 @@ pub fn poll(app: Arc<App>, tx: Sender<Arc<Take>>) {
             }
             let recording = b.active.is_some();
             let next = b.update(held, focus, now, disabled, steps, limit);
-            if next.is_some() || (recording && b.after.is_some()) {
+            if matches!(next, Some(Action::Record(_))) || (recording && b.after.is_some()) {
                 keys = Turn::default();
                 if let Some(d) = &mut dial {
                     d.turn = Turn::default();
@@ -515,7 +538,9 @@ mod tests {
     const W: Option<Target> = Some((1, 2));
     fn start(limit: u32) -> (Button, Arc<Take>) {
         let mut b = Button::default();
-        let t = b.update(true, W, 0, false, 0, limit).unwrap();
+        let Action::Record(t) = b.update(true, W, 0, false, 0, limit).unwrap() else {
+            panic!("expected record")
+        };
         b.update(false, W, 90, false, 0, limit);
         assert_eq!(t.status(), RECORD);
         (b, t)
@@ -533,7 +558,9 @@ mod tests {
     #[test]
     fn tap_toggles_once_per_press() {
         let mut b = Button::default();
-        let t = b.update(true, W, 0, false, 0, 10).unwrap();
+        let Action::Record(t) = b.update(true, W, 0, false, 0, 10).unwrap() else {
+            panic!("expected record")
+        };
         for (held, at) in [(false, 12), (true, 20), (true, 900), (false, 950)] {
             assert!(b.update(held, W, at, false, 0, 10).is_none());
             assert_eq!(t.status(), RECORD);
@@ -542,7 +569,9 @@ mod tests {
         assert_eq!(t.status(), FINISH);
         assert!(b.update(true, W, 1420, false, 0, 10).is_none());
         b.update(false, W, 1460, false, 0, 10);
-        let next = b.update(true, W, 1600, false, 10, 10).unwrap();
+        let Action::Record(next) = b.update(true, W, 1600, false, 10, 10).unwrap() else {
+            panic!("expected record")
+        };
         assert_eq!(next.status(), RECORD);
         assert!(!t.armed.load(SeqCst));
         assert_eq!(next.progress(), 0.);
@@ -586,15 +615,31 @@ mod tests {
         assert!(b.after.is_none());
     }
     #[test]
-    fn app_switch_and_guarded_send() {
-        for (mut b, t) in [start(10), stopped(10)] {
-            b.update(false, None, 600, false, 0, 10);
-            assert_ne!(t.status(), CANCEL);
-            b.update(false, Some((9, 10)), 700, false, 10, 10);
-            assert_eq!(t.status(), FINISH);
-            assert_eq!(t.result.load(SeqCst), -1);
-            b.update(false, W, 800, false, 10, 10);
-            assert_eq!(t.status(), FINISH);
+    fn one_enter_anywhere() {
+        for focus in [W, Some((9, 10)), Some((1, 99)), None] {
+            for (mut b, t) in [start(10), stopped(10)] {
+                assert!(b.update(false, focus, 600, false, 9, 10).is_none());
+                let Some(Action::Enter(sent)) = b.update(false, focus, 700, false, 10, 10) else {
+                    panic!("expected Enter")
+                };
+                assert!(Arc::ptr_eq(&sent, &t));
+                assert_eq!(t.status(), SEND);
+                assert!(b.update(false, W, 800, false, 11, 10).is_none());
+                assert!(matches!(
+                    b.update(true, W, 990, false, 12, 10),
+                    Some(Action::Record(_))
+                ));
+            }
+        }
+    }
+    #[test]
+    fn normal_enter_down_up() {
+        for (i, event) in enter_pair().iter().enumerate() {
+            assert_eq!(event.r#type, INPUT_KEYBOARD);
+            let key = unsafe { event.Anonymous.ki };
+            assert_eq!(key.wVk, VK_RETURN);
+            assert_eq!(key.wScan, 0x1c);
+            assert_eq!(key.dwFlags, if i == 0 { 0 } else { KEYEVENTF_KEYUP });
         }
     }
     #[test]

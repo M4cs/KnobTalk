@@ -53,10 +53,12 @@ BNR1 turn to send
   Turn back to unwind a partial turn. Tapping to stop resets progress.
   Turn from zero within 10 seconds to send. Escape disarms the dial.
   A new tap starts fresh and cancels the previous send window.
-  Return to the original field before filling the dial. KnobTalk verifies
-  the final transcript and presses Enter once. A mint check means Enter
-  was issued. An amber dash means it was skipped. Enter can submit the
-  entire draft or add a newline. Avoid command prompts.
+  A full dial presses Enter once in the foreground after the final
+  transcription pass. It works even if the field changed, the draft is
+  empty or incomplete, or an edit failed. Keep the intended app active
+  until the check appears. Held modifiers apply just as on your keyboard.
+  A mint check means Windows accepted the keypress. An amber dash means
+  injection failed. Enter can activate a dialog or run a terminal command.
   Dedicated keys leave system volume controls available. In legacy volume
   mode, volume keys are reserved during recording, calibration and the
   10-second window, plus a brief pause to absorb trailing steps.
@@ -118,9 +120,6 @@ Native speech engine
   KnobTalk.exe handles the microphone, ring, knob and editing. It runs
   CUDA inference in a temporary second process from the same executable.
   Check status.log for startup diagnostics.
-  In Discord desktop, sending can also verify the entire draft when
-  the caret range is unavailable. It still requires the same focused,
-  editable textbox with no selection.
 
 Idle RAM and GPU memory
   After one minute without dictation the speech process exits,

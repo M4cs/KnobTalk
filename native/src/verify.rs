@@ -10,11 +10,7 @@ use std::{
 };
 use unicode_normalization::UnicodeNormalization;
 use windows::Win32::{System::Com::*, UI::Accessibility::*};
-use windows_sys::Win32::{
-    Foundation::CloseHandle,
-    System::Threading::*,
-    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::GetWindowThreadProcessId},
-};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 type Element = IUIAutomationElement;
 type Range = IUIAutomationTextRange;
 fn normalize(s: &str) -> String {
@@ -27,28 +23,6 @@ fn normalize(s: &str) -> String {
 }
 fn same(a: &str, b: &str) -> bool {
     normalize(a).to_lowercase() == normalize(b).to_lowercase()
-}
-fn discord(hwnd: isize) -> bool {
-    unsafe {
-        let mut pid = 0;
-        GetWindowThreadProcessId(hwnd as _, &mut pid);
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if h.is_null() {
-            return false;
-        }
-        let mut buf = [0u16; 1024];
-        let mut n = 1024;
-        let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut n);
-        CloseHandle(h);
-        ok != 0
-            && matches!(
-                String::from_utf16_lossy(&buf[..n as usize])
-                    .to_lowercase()
-                    .rsplit('\\')
-                    .next(),
-                Some("discord.exe" | "discordptb.exe" | "discordcanary.exe")
-            )
-    }
 }
 fn selection(el: &Element) -> Result<Range> {
     unsafe {
@@ -211,11 +185,7 @@ impl Field {
             self.focused()?;
         }
         self.safe()?;
-        if key == 13 {
-            ensure!(self.take.status() == SEND && !down(13));
-        } else {
-            ensure!(!self.take.away.load(SeqCst));
-        }
+        ensure!(!self.take.away.load(SeqCst));
         *attempted = true;
         ensure!(
             unsafe { SendInput(v.len() as _, v.as_ptr(), size_of::<INPUT>() as _) }
@@ -297,28 +267,6 @@ impl Field {
             bail!("selection timed out")
         }
         self.safe()?;
-        bail!("unconfirmed")
-    }
-    pub fn submit(&self, s: &str) -> Result<()> {
-        ensure!(!s.trim().is_empty());
-        for wait in [16, 24, 40, 60, 100, 150] {
-            sleep(Duration::from_millis(wait));
-            ensure!(!down(13));
-
-            self.safe()?;
-            if crate::gesture::class(self.take.target.1) == "edit" {
-                if Native(self.take.target.1).matches(s).is_ok() {
-                    return self.input("", 13, &mut false);
-                }
-                continue;
-            }
-            let el = self.focused()?;
-            let r = selection(&el)?;
-            ensure!(collapsed(&r)?);
-            if before(&r, s)?.is_some() || discord(self.take.target.0) && whole(&el, s)? {
-                return self.input("", 13, &mut false);
-            }
-        }
         bail!("unconfirmed")
     }
 }
@@ -461,7 +409,6 @@ pub fn native_test() -> Result<()> {
         ensure!(n.matches("First and second. Blue folder. changed")? == 38);
         field.native = None;
         ensure!(field.deliver("", "must stay pending") == Delivery::Waiting);
-        ensure!(field.submit("changed").is_err());
         log("Hidden background edit, correction and focus guards passed");
         DestroyWindow(parent);
         Ok(())
