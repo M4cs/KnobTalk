@@ -1,0 +1,33 @@
+# Local environments, model weights and generated interfaces
+.venv/
+venv/
+lib/
+model/
+voice/
+weights/
+intent/
+cleanup/
+__pycache__/
+*.py[cod]
+.ruff_cache/
+.pytest_cache/
+*.part
+*.onnx*
+*.safetensors
+*.gguf
+# Per-user settings, shortcuts and logs
+*.log*
+*.lnk
+.env*
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+# Recordings and test fixtures stay local
+*.wav
+!ready.wav
+*.flac
+*.mp3
+*.ogg
+*.m4a
+*.jsonl

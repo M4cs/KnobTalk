@@ -1,0 +1,100 @@
+KnobTalk   /   Binepad BNR1 + NVIDIA Parakeet
+
+Click in an editable field and speak after the single recording cue.
+  Hold the knob for 240 ms to talk. Release to finish.
+  Double-tap to talk hands-free. Tap once more to finish.
+  Keep each tap shorter than 240 ms and the gap under 360 ms.
+
+A floating fluid vortex appears near the top center of the active
+display while recording. It reacts to mic volume and frequency bands
+in both modes. Clicks pass through it. The renderer targets 60 FPS.
+Words arrive in small groups. The last words finish when you stop.
+Leave the cursor in place. Wait for the last word before moving or editing.
+The app never presses Enter or uses the clipboard.
+If recognition changes later, you may need to fix words already typed.
+
+Spoken edits in English
+  While still recording, pause briefly and say "delete the last three
+  words." Pause again or end the recording. Counts from 1 to 10 work
+  as words or digits. Digit counts up to 50 also work.
+  "Delete up to blue folder" keeps the most recent whole phrase
+  "blue folder" and removes what follows it. "Delete back to" and
+  "delete everything after" work the same way. "Delete from blue
+  folder" also removes the matching phrase. Use a specific phrase.
+  "Scratch that" or "delete the last sentence" removes the last
+  sentence using the punctuation recognized by Parakeet.
+  "I like red apples. Replace red apples with oranges."
+  becomes "I like oranges." You can also say "change X to Y" or
+  "swap X for Y." The most recent whole phrase is replaced. Keep the
+  command and original text in the same recording. Pause after the
+  replacement or finish recording before starting a new thought.
+  To correct yourself, repeat the wrong words after "sorry, not".
+  For example, "Set a timer for three minutes. Sorry, not three
+  minutes, three seconds." becomes "Set a timer for three seconds."
+  Corrections can be chained while the same recording is active.
+  Say "undo that" immediately afterward to restore the last voice edit.
+  An unfinished phrase such as "and then also it would be nice if..."
+  followed by "no, I think that would be fine" can be withdrawn together.
+  An ordinary complete sentence followed by "no" stays in the field.
+
+  A small CPU classifier checks likely edits as the words arrive.
+  It can make mistakes. Use the Spoken edits tray checkmark to turn
+  it off when quoting commands or taking literal notes. Only words from
+  this recording can be withdrawn. KnobTalk checks the text just before
+  the caret using Windows accessibility or native edit APIs. The app
+  selects the matched text and checks it again before replacing it.
+  Text can briefly appear highlighted. If the field
+  does not expose matching text, deletion is skipped. A selection,
+  password field or change in focus can also prevent a voice edit.
+  The undo buffer ends when this recording finishes.
+
+The BNR1 button should be F24 on layer 0 in Vial. Any other F24 key
+will work too. The rotary assignments are independent.
+Use the Windows default recording input. Restart KnobTalk after
+changing devices. For stereo inputs it selects the louder channel.
+
+Tray icon
+  Teal     Ready
+  Coral    Listening
+  Gold     Warming up or error (hover for details)
+  Gray     Paused
+Right-click to pause, quit, or toggle the recording sound, playback
+filter or spoken edits for this run. Quit releases GPU memory.
+Escape or a change of foreground window cancels pending text.
+Already typed words stay in place. Both modes stop after five minutes.
+
+Privacy and compatibility
+  A single quick tap never starts the microphone. In hands-free
+  mode it stays open until you tap again, cancel or reach the time limit.
+  Speech is processed locally. During dictation, Reduce headphone bleed
+  uses the default Windows playback endpoint as an in-memory reference.
+  It suppresses matching sound and quiet gaps. Other voices can still
+  get through. Restart the app if you change audio devices.
+  No audio, transcript, personal corrections or editing history are
+  saved by KnobTalk. The target app can of course
+  save or sync whatever you type. Avoid passwords and sensitive fields.
+  Moving within a browser may keep the same Windows focus handle.
+  Standard editable fields work best. Elevated apps, secure prompts
+  and games or terminals that reject Unicode input may ignore typing.
+
+Launch and startup
+  Double-click launch.cmd in this folder to launch manually.
+  To disable sign-in launch, press Win+R, enter shell:startup, and
+  remove only the KnobTalk shortcut. Keep this folder in place.
+  The Start menu also has a KnobTalk entry for notifications.
+  For troubleshooting, see status.log. It records start/stop, device,
+  timings and errors. If the knob disconnects, try a direct USB port
+  with a known data cable. No firmware flash is needed for F24.
+
+This build uses Python 3.13 and CUDA 12 with cuDNN 9.
+Dependencies and model weights are local. See README.md for setup.
+NVIDIA Parakeet TDT 0.6B v3, licensed under CC BY 4.0
+https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
+https://creativecommons.org/licenses/by/4.0/
+Mixed FP16 ONNX conversion by istupakov, used unmodified.
+https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx
+https://github.com/istupakov/onnx-asr
+CPU speech detector (Silero VAD, MIT)
+https://github.com/snakers4/silero-vad
+CPU intent encoder (MiniLM, Apache 2.0)
+https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2
