@@ -255,7 +255,7 @@ impl Button {
             }
         }
         if let Some(t) = &self.active {
-            if focus != Some(t.target) {
+            if focus.is_none_or(|w| w.0 != t.target.0) {
                 t.away.store(true, SeqCst)
             }
             if t.handsfree {

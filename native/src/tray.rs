@@ -17,6 +17,77 @@ fn fill(dst: &mut [u16], s: &str) {
     }
 }
 const ICON: u32 = WM_APP + 7;
+const OPEN: u32 = WM_APP + 8;
+const RESTORE: u32 = WM_APP + 9;
+const CLASS: &str = "KnobTalk.Tray";
+static TASKBAR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+// Explorer can deliver the callback synchronously from inside PeekMessage.
+// Dispatch it via a real window procedure, then open the menu outside it.
+unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        if msg == ICON {
+            if matches!(
+                (l as u32) & 0xffff,
+                WM_RBUTTONUP | WM_LBUTTONUP | WM_CONTEXTMENU | NIN_SELECT | 1025
+            ) {
+                PostMessageW(hwnd, OPEN, 0, 0);
+            }
+            return 0;
+        }
+        if msg != 0 && msg == TASKBAR.load(SeqCst) {
+            PostMessageW(hwnd, RESTORE, 0, 0);
+            return 0;
+        }
+        DefWindowProcW(hwnd, msg, w, l)
+    }
+}
+fn tray_window() -> Result<HWND> {
+    unsafe {
+        let module = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(null());
+        let class = wide(CLASS);
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(procedure),
+            hInstance: module,
+            lpszClassName: class.as_ptr(),
+            ..Default::default()
+        };
+        ensure!(RegisterClassW(&wc) != 0);
+        TASKBAR.store(
+            RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
+            SeqCst,
+        );
+        let hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            class.as_ptr(),
+            wide("KnobTalk").as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            module,
+            null(),
+        );
+        ensure!(!hwnd.is_null());
+        Ok(hwnd)
+    }
+}
+#[test]
+fn notification_routes() {
+    unsafe {
+        let h = tray_window().unwrap();
+        let mut m = MSG::default();
+        for code in [WM_LBUTTONUP, WM_RBUTTONUP, WM_CONTEXTMENU, NIN_SELECT] {
+            SendMessageW(h, ICON, 1, (code | 65536) as _);
+            assert_ne!(PeekMessageW(&mut m, h, OPEN, OPEN, PM_REMOVE), 0);
+        }
+        SendMessageW(h, ICON, 1, WM_MOUSEMOVE as _);
+        assert_eq!(PeekMessageW(&mut m, h, OPEN, OPEN, PM_REMOVE), 0);
+        DestroyWindow(h);
+    }
+}
 // Opening a held draft is an explicit handoff to a read-only local window.
 // Keep dictated text out of the window title and never change the clipboard.
 fn review(app: &App) {
@@ -153,21 +224,7 @@ fn menu(hwnd: HWND, app: &App) {
 pub fn run(app: &App, event: HANDLE) -> Result<()> {
     unsafe {
         SetCurrentProcessExplicitAppUserModelID(wide("KnobTalk.Desktop.Dictation").as_ptr());
-        let hwnd = CreateWindowExW(
-            WS_EX_TOOLWINDOW,
-            wide("Static").as_ptr(),
-            wide("KnobTalk").as_ptr(),
-            WS_POPUP,
-            0,
-            0,
-            0,
-            0,
-            null_mut(),
-            null_mut(),
-            null_mut(),
-            null(),
-        );
-        ensure!(!hwnd.is_null());
+        let hwnd = tray_window()?;
         let mut icon = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as _,
             hWnd: hwnd,
@@ -190,7 +247,7 @@ pub fn run(app: &App, event: HANDLE) -> Result<()> {
             waveform([255, 194, 92]),
             waveform([155, 161, 173]),
         ];
-        let taskbar = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
+        let mut closed = None::<std::time::Instant>;
         let mut added = false;
         let mut prior = String::new();
         while !app.stopped() && WaitForSingleObject(event, 0) != 0 {
@@ -218,8 +275,13 @@ pub fn run(app: &App, event: HANDLE) -> Result<()> {
                     icons[i]
                 };
                 fill(&mut icon.szTip, &title);
-                icon.uFlags = NIF_TIP | NIF_MESSAGE | NIF_ICON;
+                icon.uFlags = NIF_TIP | NIF_MESSAGE | NIF_ICON | NIF_SHOWTIP;
+                let fresh = !added;
                 added = Shell_NotifyIconW(if added { NIM_MODIFY } else { NIM_ADD }, &icon) != 0;
+                if added && fresh {
+                    icon.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+                    Shell_NotifyIconW(NIM_SETVERSION, &icon);
+                }
                 prior = title;
             }
             if let Some((title, body)) = app.notice.lock().unwrap().take() {
@@ -232,11 +294,14 @@ pub fn run(app: &App, event: HANDLE) -> Result<()> {
             MsgWaitForMultipleObjects(1, &event, 0, 100, QS_ALLINPUT);
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
-                if msg.message == taskbar {
+                if msg.message == RESTORE && msg.hwnd == hwnd {
                     added = false
                 }
-                if msg.message == ICON && matches!(msg.lParam as u32, WM_RBUTTONUP | WM_LBUTTONUP) {
-                    menu(hwnd, app)
+                if msg.message == OPEN && msg.hwnd == hwnd {
+                    if closed.is_none_or(|i| i.elapsed().as_millis() > 180) {
+                        menu(hwnd, app);
+                        closed = Some(std::time::Instant::now());
+                    }
                 } else {
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);

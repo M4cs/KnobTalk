@@ -112,6 +112,8 @@ pub struct Field {
     anchor: Option<Context>,
     returning: Option<Instant>,
     detached: bool,
+    wait_reason: &'static str,
+    started_empty: bool,
 }
 impl Field {
     pub fn new(take: &Arc<Take>) -> Result<Self> {
@@ -136,6 +138,9 @@ impl Field {
             );
         }
         let anchor = bound.as_ref().and_then(|(_, el)| context(el, "").ok());
+        let started_empty = bound
+            .as_ref()
+            .is_some_and(|(_, el)| whole(el, "").unwrap_or(false));
         Ok(Self {
             take: take.clone(),
             bound,
@@ -143,12 +148,22 @@ impl Field {
             anchor,
             returning: None,
             detached: !here || target() != Some(take.target),
+            wait_reason: "",
+            started_empty,
+        })
+    }
+    fn same_window(&self) -> bool {
+        target().is_some_and(|w| {
+            w == self.take.target
+                || (w.0 == self.take.target.0
+                    && self.bound.is_some()
+                    && crate::gesture::class(w.1) == "chrome_renderwidgethosthwnd")
         })
     }
     fn safe(&self) -> Result<()> {
         ensure!(
             self.take.status() != CANCEL
-                && target() == Some(self.take.target)
+                && self.same_window()
                 && ![1, 2, 16, 17, 18, 27, 91, 92].into_iter().any(down)
         );
         Ok(())
@@ -169,9 +184,6 @@ impl Field {
         }
     }
     fn input(&self, s: &str, key: u16) -> Result<()> {
-        if self.bound.is_some() {
-            self.focused()?;
-        }
         let mut v = Vec::new();
         for scan in s.encode_utf16().chain((key != 0).then_some(0)) {
             for up in [0, KEYEVENTF_KEYUP] {
@@ -187,6 +199,9 @@ impl Field {
                 };
                 v.push(i);
             }
+        }
+        if self.bound.is_some() {
+            self.focused()?;
         }
         self.safe()?;
         if key == 13 {
@@ -386,6 +401,8 @@ pub fn native_test() -> Result<()> {
             anchor: None,
             returning: None,
             detached: false,
+            wait_reason: "",
+            started_empty: false,
         };
         ensure!(field.deliver("", " Blue folder") == Delivery::Applied);
         ensure!(field.deliver(" Blue folder", " Blue folder and red file.") == Delivery::Applied);
@@ -531,21 +548,38 @@ impl Field {
             return a.matches(&Native(self.take.target.1), written);
         }
         let Ok(el) = self.focused() else { return false };
-        if let Some(saved) = self.anchor {
-            return context(&el, written).is_ok_and(|now| now == saved);
+        if let Some(saved) = self.anchor
+            && context(&el, written).is_ok_and(|now| now == saved)
+        {
+            return true;
         }
-        // Some Chromium controls expose no initial range. Never guess where
-        // to append in an empty or changed field in that case.
-        !written.is_empty()
-            && selection(&el).is_ok_and(|r| {
-                collapsed(&r).unwrap_or(false) && before(&r, written).is_ok_and(|s| s.is_some())
-            })
+        // Chromium can include adjacent labels and changing page content in
+        // a TextPattern range. Prefer the exact dictated suffix in the same
+        // focused element. Never treat an arbitrary blank control as a match.
+        let Ok(r) = selection(&el) else { return false };
+        if !collapsed(&r).unwrap_or(false) {
+            return false;
+        }
+        if written.is_empty() {
+            return self.started_empty && whole(&el, "").unwrap_or(false);
+        }
+        before(&r, written).is_ok_and(|s| s.is_some())
+            && (self.anchor.is_none()
+                || whole(&el, written).unwrap_or(false)
+                || written.split_whitespace().count() >= 2)
+    }
+    fn wait(&mut self, reason: &'static str) -> Delivery {
+        if self.wait_reason != reason {
+            log(format!("Catch-up waiting for {reason}"));
+            self.wait_reason = reason
+        }
+        Delivery::Waiting
     }
     pub fn deliver(&mut self, old: &str, new: &str) -> Delivery {
         if self.take.status() == CANCEL {
             return Delivery::Review;
         }
-        let here = target() == Some(self.take.target);
+        let here = self.same_window();
         if self.take.away.swap(false, SeqCst) {
             self.detached = true;
             self.returning = None
@@ -563,31 +597,36 @@ impl Field {
                     };
                 }
             }
-            return Delivery::Waiting;
+            return self.wait("original window");
         }
         // A mouse click, Alt-Tab or a temporarily stale UIA provider should not
         // cancel audio capture or turn a modifier into a keyboard shortcut.
         if self.safe().is_err() {
             self.returning = None;
-            return Delivery::Waiting;
+            return self.wait("mouse or shortcut release");
         }
         if self.bound.is_some() && self.focused().is_err() {
             self.detached = true;
             self.returning = None;
-            return Delivery::Waiting;
+            return self.wait("original editor");
         }
         if self.detached {
             if self.returning.get_or_insert_with(Instant::now).elapsed()
                 < Duration::from_millis(120)
-                || !self.caret_intact(old)
-                || self.take.away.load(SeqCst)
             {
                 return Delivery::Waiting;
+            }
+            if !self.caret_intact(old) || self.take.away.load(SeqCst) {
+                return self.wait("original caret");
             }
             self.detached = false;
         }
         let mut attempted = false;
         if self.apply(old, new, &mut attempted).is_ok() {
+            if !self.wait_reason.is_empty() {
+                log("Caught up in original field");
+                self.wait_reason = "";
+            }
             return Delivery::Applied;
         }
         if !attempted {
