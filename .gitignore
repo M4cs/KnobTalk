@@ -9,6 +9,7 @@ native/target/
 rotation.txt
 rotation-keys.txt
 dial-ticks.txt
+short-turn.txt
 voice/
 weights/
 intent/

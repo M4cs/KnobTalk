@@ -13,16 +13,48 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn click(rate: u32, forward: bool) -> Vec<f32> {
-    let base = if forward { 1260. } else { 970. };
-    (0..rate / 100)
+// Increasingly bright mechanical detents with a slightly deeper latch at
+// the last step. The output callback only reads precomputed samples.
+const BINS: u32 = 20;
+const LATCH: u32 = 2 * BINS + 1;
+fn tone(steps: u32, limit: u32, forward: bool) -> u32 {
+    if limit == 0 {
+        return if forward { BINS + 8 } else { 6 };
+    }
+    if forward && steps >= limit {
+        return LATCH;
+    }
+    let index = (steps.min(limit) * BINS / limit).min(BINS - 1);
+    1 + index + if forward { BINS } else { 0 }
+}
+fn click(rate: u32, code: u32) -> Vec<f32> {
+    let end = code == LATCH;
+    let forward = code > BINS;
+    let u = if end {
+        1.
+    } else {
+        ((code - 1) % BINS) as f32 / BINS as f32
+    };
+    let base = (790. + 650. * u + 365. * u * u) * if forward { 1. } else { 0.74 };
+    let length = if end { 52 } else { 22 };
+    let gain = if forward { 0.0075 + 0.0024 * u } else { 0.0055 };
+    (0..rate * length / 1000)
         .map(|i| {
             let t = i as f32 / rate as f32;
             let phase = TAU * base * t;
-            let body = phase.sin() * (-610. * t).exp();
-            let edge = (phase * 2.53).sin() * (-1400. * t).exp();
-            let env = (1. - (-18000. * t).exp()) * (1. - 100. * t).max(0.);
-            0.009 * env * (0.76 * body + 0.24 * edge)
+            let body = phase.sin() * (-(325. - 100. * u) * t).exp();
+            let edge = (phase * 2.38).sin() * (-920. * t).exp();
+            let env = (1. - (-14500. * t).exp()) * (1. - t / 0.022).max(0.);
+            let mut value = gain * env * (0.79 * body + 0.21 * edge);
+            if end {
+                let a = (t - 0.009).max(0.);
+                value += 0.006
+                    * (TAU * 548. * a).sin()
+                    * (1. - (-3400. * a).exp())
+                    * (-133. * a).exp()
+                    * (1. - a / 0.043).max(0.);
+            }
+            value
         })
         .collect()
 }
@@ -32,10 +64,7 @@ fn output(pulse: Arc<AtomicU32>) -> anyhow::Result<Stream> {
         .ok_or_else(|| anyhow::anyhow!("no output"))?;
     let cfg = device.default_output_config()?;
     let channels = cfg.channels() as usize;
-    let sounds = [
-        click(cfg.sample_rate().0, false),
-        click(cfg.sample_rate().0, true),
-    ];
+    let sounds: Vec<_> = (1..=LATCH).map(|i| click(cfg.sample_rate().0, i)).collect();
     let mut pos = sounds[0].len();
     let mut which = 0;
     let stream = device.build_output_stream(
@@ -80,7 +109,7 @@ impl Feedback {
                         .ok()
                 } else {
                     // Leave enough time for the last tick to reach the speaker.
-                    thread::sleep(Duration::from_millis(50));
+                    thread::sleep(Duration::from_millis(100));
                     drop(stream.take());
                     p.store(0, Relaxed);
                 }
@@ -94,7 +123,12 @@ impl Feedback {
             switch,
         }
     }
-    pub fn update(&mut self, on: bool, steps: u32) {
+    pub fn reset(&mut self) {
+        self.last = None;
+        self.level = 0;
+        self.pulse.store(0, Relaxed);
+    }
+    pub fn update(&mut self, on: bool, steps: u32, limit: u32) {
         if self.armed != on {
             self.armed = on;
             self.level = 0;
@@ -107,11 +141,13 @@ impl Feedback {
         let forward = steps > self.level;
         self.level = steps;
         // Merge very fast detents rather than queueing a burst after rotation.
-        if self
-            .last
-            .is_none_or(|i| i.elapsed() >= Duration::from_millis(19))
+        let code = tone(steps, limit, forward);
+        if code == LATCH
+            || self
+                .last
+                .is_none_or(|i| i.elapsed() >= Duration::from_millis(13))
         {
-            self.pulse.store(if forward { 2 } else { 1 }, Relaxed);
+            self.pulse.store(code, Relaxed);
             self.last = Some(Instant::now());
         }
     }
@@ -119,13 +155,28 @@ impl Feedback {
 #[test]
 fn short_quiet_ticks() {
     for rate in [44100, 48000, 96000] {
-        let a = click(rate, true);
-        let b = click(rate, false);
-        assert_ne!(a, b);
-        for x in [a, b] {
-            assert_eq!(x.len(), rate as usize / 100);
+        for code in 1..=LATCH {
+            let x = click(rate, code);
+            assert_eq!(
+                x.len(),
+                (rate * if code == LATCH { 52 } else { 22 } / 1000) as usize
+            );
             assert!(x[0] == 0. && x.last().unwrap().abs() < 1e-6);
-            assert!((0.003..0.01).contains(&crate::dsp::peak(&x)));
+            assert!((0.002..0.01).contains(&crate::dsp::peak(&x)));
         }
     }
+}
+#[test]
+fn increasing_steps_and_final_latch() {
+    let codes: Vec<_> = (1..=10).map(|i| tone(i, 10, true)).collect();
+    assert!(codes.windows(2).all(|x| x[0] < x[1]));
+    for i in 1..10 {
+        assert!(tone(i, 10, false) < tone(i, 10, true));
+        assert_ne!(tone(i, 10, true), LATCH);
+    }
+    assert_eq!(tone(10, 10, true), LATCH);
+    assert_eq!(tone(15, 10, true), LATCH);
+    assert_ne!(tone(10, 0, true), LATCH);
+    assert_ne!(tone(10, 29, true), LATCH);
+    assert_eq!(tone(29, 29, true), LATCH);
 }

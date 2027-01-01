@@ -411,7 +411,7 @@ pub fn native_test() -> Result<()> {
         // Use only this hidden EDIT, with another window in the foreground.
         n.msg(0xb1, 17, 17)?;
         let native = NativeAnchor::capture(&n)?;
-        let take = Take::new((parent as _, hwnd as _), true, 29);
+        let take = Take::new((parent as _, hwnd as _), 29);
         let mut field = Field {
             take: take.clone(),
             bound: None,

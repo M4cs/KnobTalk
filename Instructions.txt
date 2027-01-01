@@ -1,10 +1,9 @@
 KnobTalk   /   Binepad BNR1 + NVIDIA Parakeet
 
 Click in an editable field and speak after the single recording cue.
-  Hold the knob for 240 ms to talk. Release to finish.
-  Double-tap to talk hands-free. Tap once more to stop without sending,
-  or turn clockwise without pressing to stop and send.
-  Keep each tap shorter than 240 ms and the gap under 360 ms.
+  Tap the knob once to start. Tap again to stop without sending.
+  Turn clockwise during dictation to stop and send, or turn within
+  10 seconds after stopping. No need to hold the button.
 
 A compact fluid ring appears near the top center of the active
 display while recording. It reacts to mic volume and frequency bands
@@ -16,7 +15,7 @@ KnobTalk shows silent, click-through notices below the ring. Recording
 sound and Soft dial ticks are separate options in the tray menu.
 KnobTalk never uses the clipboard. Rolling corrections can revise up to
 eight recent words in the current speech segment, including when you
-pause or release. Corrections require a matching caret range. Switch
+pause or stop. Corrections require a matching caret range. Switch
 Rolling corrections off from the tray for append-only recognition.
 
 Switching apps
@@ -41,10 +40,12 @@ BNR1 turn to send
   Any keyboard can trigger these keys while turn-to-send is enabled.
   Uncheck the setting to restore automatic detection and volume support.
   Soft dial ticks in the tray toggles quiet clicks independently of the cue.
-  Hold to talk. Release to stop, then turn clockwise within 10 seconds.
-  Steps while pressed do not count. Escape or a new press disarms the dial.
-  In hands-free mode, turn clockwise without pressing to stop and send.
-  Tap once instead to stop without sending. Reverse to unwind a partial turn.
+  Short turn (10 steps) uses a shorter distance when the calibration
+  is above 10 steps. Uncheck it to restore the full calibration.
+  Each click rises in pitch. A final click means the dial filled.
+  Turn back to unwind a partial turn. Tapping to stop resets progress.
+  Turn from zero within 10 seconds to send. Escape disarms the dial.
+  A new tap starts fresh and cancels the previous send window.
   Return to the original field before filling the dial. KnobTalk verifies
   the final transcript and presses Enter once. A mint check means Enter
   was issued. An amber dash means it was skipped. Enter can submit the
@@ -53,8 +54,8 @@ BNR1 turn to send
   mode, volume keys are reserved during recording, calibration and the
   10-second window, plus a brief pause to absorb trailing steps.
   To calibrate, choose Calibrate BNR1 rotation in the tray, turn clockwise
-  without pressing, then tap once within 20 seconds. Only the step count
-  is saved. Rotation mode and tick settings also survive restart.
+  without pressing, then tap once within 20 seconds. This sets a new turn
+  distance and clears Short turn. Dial settings survive restart.
 
 Spoken edits in English
   While still recording, pause briefly and say "delete the last three
@@ -121,8 +122,8 @@ Idle RAM and GPU memory
   wake-up, which can delay the first words by a few seconds.
 
 Privacy and compatibility
-  A single quick tap never starts the microphone. In hands-free
-  mode it stays open until you tap again, cancel or reach the time limit.
+  One tap starts the microphone. It stays open until you tap again,
+  finish a turn, cancel or reach the five-minute recording limit.
   Speech is processed locally. During dictation, Reduce headphone bleed
   uses the default Windows playback endpoint as an in-memory reference.
   It suppresses matching sound and quiet gaps. Other voices can still

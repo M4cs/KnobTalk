@@ -517,7 +517,7 @@ pub fn run(app: Arc<App>, rx: Receiver<Arc<Take>>) -> Result<()> {
     log(format!(
         "Ready. Rust Parakeet Ultra CUDA, edits {}, threshold {}",
         engine.judge.is_some(),
-        app.limit.load(SeqCst)
+        app.turn_steps()
     ));
     app.set("Ready");
     while !app.stopped() {
@@ -556,6 +556,7 @@ pub fn run(app: Arc<App>, rx: Receiver<Arc<Take>>) -> Result<()> {
                     app.notify("Microphone unavailable", "Check your default input device.")
                 }
                 if engine.confirm.is_none() {
+                    t.armed.store(false, SeqCst);
                     *app.current.lock().unwrap() = None;
                 }
                 log(if t.status() == CANCEL {

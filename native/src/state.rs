@@ -22,6 +22,16 @@ pub const PAUSE: u32 = 32;
 pub const CALIBRATE: u32 = 64;
 pub const KEYS: u32 = 128;
 pub const TICKS: u32 = 256;
+pub const SHORT: u32 = 512;
+pub const SHORT_STEPS: u32 = 10;
+
+pub fn turn_limit(calibration: u32, short: bool) -> u32 {
+    if short {
+        calibration.min(SHORT_STEPS)
+    } else {
+        calibration
+    }
+}
 
 pub fn log(msg: impl AsRef<str>) {
     let mut t = Default::default();
@@ -47,7 +57,6 @@ pub fn log(msg: impl AsRef<str>) {
 }
 pub struct Take {
     pub target: Target,
-    pub handsfree: bool,
     pub start: Instant,
     pub end: AtomicU8,
     pub steps: AtomicU32,
@@ -59,10 +68,9 @@ pub struct Take {
     pub armed: AtomicBool,
 }
 impl Take {
-    pub fn new(target: Target, handsfree: bool, limit: u32) -> Arc<Self> {
+    pub fn new(target: Target, limit: u32) -> Arc<Self> {
         Arc::new(Self {
             target,
-            handsfree,
             start: Instant::now(),
             end: AtomicU8::new(RECORD),
             steps: AtomicU32::new(0),
@@ -108,6 +116,13 @@ impl App {
                     | EDIT
                     | ROLL
                     | if limit != 0 { TURN } else { 0 }
+                    | if limit > SHORT_STEPS
+                        && fs::read_to_string("short-turn.txt").is_ok_and(|s| s.trim() == "on")
+                    {
+                        SHORT
+                    } else {
+                        0
+                    }
                     | if fs::read_to_string("rotation-keys.txt")
                         .is_ok_and(|s| s.trim() == "F23/F22")
                     {
@@ -131,10 +146,14 @@ impl App {
     pub fn flag(&self, bit: u32) -> bool {
         self.flags.load(SeqCst) & bit != 0
     }
+    pub fn turn_steps(&self) -> u32 {
+        turn_limit(self.limit.load(SeqCst), self.flag(SHORT))
+    }
     pub fn save_dial(&self, bit: u32) {
         let (file, on, off) = match bit {
             KEYS => ("rotation-keys.txt", "F23/F22", "auto"),
             TICKS => ("dial-ticks.txt", "on", "off"),
+            SHORT => ("short-turn.txt", "on", "off"),
             _ => return,
         };
         if fs::write(file, if self.flag(bit) { on } else { off }).is_err() {
@@ -145,9 +164,11 @@ impl App {
         self.quit.load(SeqCst)
     }
     pub fn visible(&self) -> Option<Arc<Take>> {
-        self.current.lock().unwrap().clone().filter(|t| {
-            t.status() != FINISH || t.handsfree || t.limit == 0 || t.steps.load(SeqCst) > 0
-        })
+        self.current
+            .lock()
+            .unwrap()
+            .clone()
+            .filter(|t| t.status() != FINISH || t.limit == 0 || t.steps.load(SeqCst) > 0)
     }
     pub fn set(&self, s: &str) {
         *self.status.lock().unwrap() = s.into();

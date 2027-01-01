@@ -156,7 +156,7 @@ impl Fluid {
             }
         }
     }
-    fn draw(&self, m: &Meter, dt: f32, opacity: f32, turn: [f32; 3], size: i32, bytes: &mut [u8]) {
+    fn draw(&self, m: &Meter, dt: f32, opacity: f32, turn: [f32; 4], size: i32, bytes: &mut [u8]) {
         unsafe {
             let g = &self.g;
             for p in [self.ring, self.flow] {
@@ -168,7 +168,7 @@ impl Fluid {
                 g.uniform_3_f32_slice(loc("voice").as_ref(), &m.bands);
                 if p == self.ring {
                     g.uniform_1_f32(loc("reveal").as_ref(), opacity);
-                    g.uniform_3_f32_slice(loc("turn").as_ref(), &turn)
+                    g.uniform_4_f32_slice(loc("turn").as_ref(), &turn)
                 } else {
                     g.uniform_1_i32(loc("auxiliary").as_ref(), 1);
                     g.uniform_1_f32(loc("dt").as_ref(), dt.min(0.034))
@@ -282,7 +282,14 @@ pub fn test() -> Result<()> {
     let mut pixels = vec![0; 96 * 96 * 4];
     let timer = Instant::now();
     for k in 0..120 {
-        f.draw(&m, 1. / 60., 1., [1., k as f32 / 120., 0.], 96, &mut pixels)
+        f.draw(
+            &m,
+            1. / 60.,
+            1.,
+            [1., k as f32 / 120., 0., 10.],
+            96,
+            &mut pixels,
+        )
     }
     let n = pixels.chunks_exact(4).filter(|p| p[3] > 32).count();
     ensure!(n > 100 && n < 9000);
@@ -372,7 +379,7 @@ pub fn run(app: Arc<App>) -> Result<()> {
             let mut count = 0;
             let mut fade = None;
             let mut alpha = 0.;
-            let mut turn = [0.; 3];
+            let mut turn = [0., 0., 0., t.limit as f32];
             timeBeginPeriod(1);
             while !app.stopped() {
                 pump();
@@ -396,7 +403,7 @@ pub fn run(app: Arc<App>) -> Result<()> {
                 let progress = t.progress();
                 let result = t.result.load(SeqCst);
                 ease(&mut turn[0], if progress > 0. { 1. } else { 0. }, dt, 17.);
-                ease(&mut turn[1], progress, dt, 36.);
+                ease(&mut turn[1], progress, dt, 48.);
                 if progress >= 1. {
                     turn[1] = 1.
                 }
@@ -481,21 +488,32 @@ fn meter() {
 pub fn preview() -> Result<()> {
     let app = App::new();
     let monitor = unsafe { GetForegroundWindow() } as isize;
-    let t = Take::new((monitor, 0), false, 57);
+    let limit = match app.turn_steps() {
+        0 => SHORT_STEPS,
+        n => n,
+    };
+    let t = Take::new((monitor, 0), limit);
     let control = app.clone();
     let producer = std::thread::spawn(move || {
         sleep(Duration::from_millis(600));
         *control.current.lock().unwrap() = Some(t.clone());
-        for tick in 0..135 {
+        let mut feedback = crate::tick::Feedback::new();
+        let sound = control.flag(TICKS);
+        feedback.update(sound, 0, limit);
+        for tick in 0..66 {
             let v = (tick as f32 * 0.18).sin().abs().powi(3);
             *t.meter.lock().unwrap() = (0..480)
                 .map(|i| v * 0.08 * (i as f32 * 0.03).sin())
                 .collect();
-            if tick >= 78 {
-                t.steps.store(tick - 77, SeqCst)
-            }
             sleep(Duration::from_millis(16))
         }
+        for step in 1..=limit {
+            t.steps.store(step, SeqCst);
+            feedback.update(sound, step, limit);
+            sleep(Duration::from_millis((850 / limit as u64).max(16)));
+        }
+        feedback.update(false, 0, limit);
+        t.result.store(1, SeqCst);
         t.finish(FINISH);
         *control.current.lock().unwrap() = None;
         sleep(Duration::from_millis(1100));

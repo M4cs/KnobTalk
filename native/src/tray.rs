@@ -162,12 +162,19 @@ fn menu(hwnd: HWND, app: &App) {
             (EDIT, "Voice edits"),
             (ROLL, "Rolling corrections"),
             (TURN, "Turn clockwise to send"),
+            (SHORT, "Short turn (10 steps)"),
             (TICKS, "Soft dial ticks"),
             (KEYS, "Use F23 / F22 rotation"),
             (CALIBRATE, "Calibrate BNR1 rotation"),
         ] {
             let mut style = if app.flag(bit) { MF_CHECKED } else { MF_STRING };
-            if busy && bit != PAUSE || bit == TURN && app.limit.load(SeqCst) == 0 {
+            if busy && bit != PAUSE
+                || bit == TURN && app.limit.load(SeqCst) == 0
+                || bit == SHORT
+                    && (app.limit.load(SeqCst) <= SHORT_STEPS
+                        || app.flag(CALIBRATE)
+                        || app.current.lock().unwrap().is_some())
+            {
                 style |= MF_GRAYED
             }
             AppendMenuW(h, style, bit as _, wide(label).as_ptr());

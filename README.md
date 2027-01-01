@@ -1,6 +1,6 @@
 # KnobTalk
 
-**Local Windows dictation with a push-to-talk knob and live voice editing.** Map a Binepad BNR1 or any programmable button to F24, click a text field and speak. KnobTalk types directly into the focused app as you talk.
+**Local Windows dictation with a tap-to-talk knob and live voice editing.** Map a Binepad BNR1 or any programmable button to F24, click a text field and speak. KnobTalk types directly into the focused app as you talk.
 
 ![The KnobTalk voice indicator, a reactive turquoise and violet ring on a dark background](ring.gif)
 
@@ -23,7 +23,7 @@ The app looks for CUDA and cuDNN under Program Files and on PATH. For a custom i
 
 1. Assign **F24** to your knob's press in [Vial](https://get.vial.today/). Set clockwise to **F23** and counterclockwise to **F22** or keep the BNR1 volume mapping. Any device that sends F24 down and up can start dictation.
 2. Wait for the teal waveform in the system tray. Click an editable field.
-3. **Hold** for about a quarter second and speak after the cue. Release to finish. Or **double-tap** to dictate hands-free. Tap once to stop, or turn clockwise without pressing to send.
+3. **Tap once** to start dictation. Speak after the cue. Tap again to stop, or turn clockwise to stop and send.
 4. Press Escape to cancel pending words. Text already typed stays in place.
 
 Right-click the tray icon to pause, toggle recording sounds, disable playback filtering, switch off spoken edits or quit. Quit releases the model and GPU resources. See [Instructions.txt](Instructions.txt) for timings and troubleshooting.
@@ -52,10 +52,11 @@ In Vial, map the button to F24, clockwise rotation to F23 and counterclockwise t
 
 To set the distance, select **Calibrate BNR1 rotation** in the tray. Turn clockwise without pressing by your preferred distance, then tap once within 20 seconds to save it. Calibration stores the step count in `rotation.txt` and enables **Turn clockwise to send**. The knob uses USB ID `4249:4287`.
 
-- **Hold to talk** and release to stop recording. Turn clockwise within 10 seconds of release to fill the dial. Only steps after release count. The timer, Escape or the next button press ends this opportunity.
-- **Double-tap to talk hands-free.** Turn clockwise while talking to stop and send. Tap once instead to stop without sending.
+- **Tap once to start** and turn clockwise while talking to stop and send.
+- **Tap again to stop** without sending. This clears any partial turn and gives you 10 seconds to turn and send. Escape disarms the dial. A new tap starts fresh.
+- **Short turn (10 steps)** overrides calibrations above 10 steps. Uncheck it to restore your saved distance. Recalibration clears this override.
 - **Turn back** to unwind partial progress. With the legacy mapping, Windows volume hotkeys are reserved during recording, calibration and the 10-second window, plus a brief delay to absorb trailing steps. F23 / F22 mode leaves system volume keys available.
-- **Soft dial ticks** gives quiet feedback with a lower click for reverse motion. The tray setting persists independently of the recording cue.
+- **Soft dial ticks** rise in pitch as you advance and sound lower when you unwind. The last click means the dial filled. Check the ring for the send result. This setting persists independently of the recording cue.
 
 Return to the original field before filling the dial. The app checks the final text, then issues one Enter keypress. A mint check means Windows accepted the keypress. An amber dash means it was skipped. The destination decides what Enter does, including sending everything in the field or adding a newline. Avoid shells and other fields where Enter could run a command. Other tray switches last until restart.
 
@@ -79,7 +80,7 @@ KnobTalk uses Windows accessibility APIs to check the text at the caret before m
 
 ## Idle RAM and GPU memory
 
-After 60 seconds without dictation the GPU process exits. Windows releases its CPU and GPU allocations, including the CUDA runtime and model weights. The tray, OpenGL indicator and CPU speech and edit detectors remain available. The next hold or double-tap launches the GPU process again. Speak after the cue as usual. The first text may take a few extra seconds to appear. Audio buffers in memory while Ultra wakes, including for short recordings released before it finishes loading. The microphone and the ring run separately from model loading.
+After 60 seconds without dictation the GPU process exits. Windows releases its CPU and GPU allocations, including the CUDA runtime and model weights. The tray, OpenGL indicator and CPU speech and edit detectors remain available. The next tap launches the GPU process again. Speak after the cue as usual. The first text may take a few extra seconds to appear. Audio buffers in memory while Ultra wakes, including for short recordings stopped before it finishes loading. The microphone and the ring run separately from model loading.
 
 ## What runs locally
 

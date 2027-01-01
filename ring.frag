@@ -4,7 +4,7 @@ out vec4 color;
 uniform sampler2D flow;
 uniform float clock, energy, reveal;
 uniform vec3 voice;
-uniform vec3 turn; // morph, clockwise travel, signed confirmation
+uniform vec4 turn; // morph, clockwise travel, signed confirmation, steps
 
 const vec4 zeros=vec4(14.134725,21.022040,25.010858,30.424876);
 float arc(float x,float w){return w*w/(x*x+w*w);}
@@ -87,6 +87,15 @@ void main(){
         dial+=tint*face*(.035+.09*f.z+.13*done)*smoothstep(.04,.31,r);
         dial+=rgb*(.20+.54*sweep)+tint*(.13*track+sweep*(.58*core+.25*bloom)+.42*flare);
         dial+=vec3(.84,1.,1.)*(1.-smoothstep(.019,.034,spot))*tip;
+        // Inset index marks light up behind the sweep and melt into the check.
+        if(turn.w>=2. && turn.w<=16.){
+            float notch=(floor(angle*turn.w)+.5)/turn.w;
+            float side=(angle-notch)*tau*.23;
+            float lit=smoothstep(notch-.018,notch+.018,travel);
+            float mark=length(vec2(side,max(0.,abs(d+.067)-.009)));
+            float strength=(1.-smoothstep(.005,.017,mark))*(1.-done);
+            dial+=mix(vec3(.20,.24,.32),mix(tint,vec3(1.),.37),lit)*strength;
+        }
         float cover=max(face*.91,max(a*(.63+.37*sweep),track*.93));
         // Three strokes of the send arrow resolve into one check or a pause dash.
         vec2 tipA=vec2(0.,-.104);
