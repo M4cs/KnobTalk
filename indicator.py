@@ -80,7 +80,7 @@ class Fluid:
             )
 
         self.flow = program("flow.frag")
-        self.final = program("vortex.frag")
+        self.final = program("ring.frag")
         self.flow["flow"] = 0
         self.flow["auxiliary"] = 1
         self.final["flow"] = 0
@@ -179,8 +179,8 @@ def placement(hwnd):
         w.HANDLE(int(mon)), 0, c.byref(dpi), c.byref(c.c_uint())
     )
     scale = dpi.value / 96.0
-    h = min(round(88 * scale), (right - left) // 6)
-    return (4 * h, h), ((left + right) // 2 - 2 * h, top + round(12 * scale))
+    h = min(round(96 * scale), (right - left) // 6)
+    return (h, h), ((left + right - h) // 2, top + round(3 * scale))
 
 
 class Indicator:
@@ -232,7 +232,7 @@ class Indicator:
         surface = fluid = None
         try:
             fluid = Fluid()
-            fluid.resize((352, 88))
+            fluid.resize((96, 96))
             fluid.frame(0, 0, (0.0, 0.0, 0.0), 1 / 60)
             self.ready.set()
             while not self.stop.is_set():
@@ -252,16 +252,31 @@ class Indicator:
                 meter = Meter()
                 start = deadline = prev = time.perf_counter()
                 frames = 0
-                while self.where == where and not self.stop.is_set():
+                opacity = 0.0
+                fade_out = None
+                while not self.stop.is_set():
+                    if self.where is not None and self.where != where:
+                        break
                     gui.PumpWaitingMessages()
                     now = time.perf_counter()
                     dt = min(0.05, now - prev) if frames else 1 / 60
                     prev = now
                     controls = meter.update(self.samples, dt)
-                    fade = min(1.0, (now - start + 0.018) / 0.12)
-                    pixels = fluid.frame(*controls, dt, fade * (2.0 - fade))
-                    if self.where != where:
-                        break
+                    if self.where is None:
+                        if fade_out is None:
+                            fade_out = now
+                            exit_level = opacity
+                        u = min(1.0, (now - fade_out) / 0.88)
+                        opacity = exit_level * (1.0 - u * u * (3.0 - 2.0 * u))
+                        if u >= 1.0:
+                            break
+                    elif fade_out is not None:
+                        fade_out = None
+                        start = now - 0.18 * (1 - math.sqrt(1 - opacity))
+                    else:
+                        fade = min(1.0, (now - start + 0.012) / 0.18)
+                        opacity = fade * (2.0 - fade)
+                    pixels = fluid.frame(*controls, dt, opacity)
                     surface.present(hwnd, pos, pixels)
                     if frames % 60 == 0:
                         gui.SetWindowPos(

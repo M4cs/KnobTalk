@@ -5,9 +5,10 @@ Click in an editable field and speak after the single recording cue.
   Double-tap to talk hands-free. Tap once more to finish.
   Keep each tap shorter than 240 ms and the gap under 360 ms.
 
-A floating fluid vortex appears near the top center of the active
+A compact fluid ring appears near the top center of the active
 display while recording. It reacts to mic volume and frequency bands
 in both modes. Clicks pass through it. The renderer targets 60 FPS.
+The ring settles and fades for 0.88 seconds after recording stops.
 Words arrive in small groups. The last words finish when you stop.
 Leave the cursor in place. Wait for the last word before moving or editing.
 The app never presses Enter or uses the clipboard.

@@ -2,9 +2,9 @@
 
 **Local Windows dictation with a push-to-talk knob and live voice editing.** Map a Binepad BNR1 or any programmable button to F24, click a text field and speak. KnobTalk types directly into the focused app as you talk.
 
-![The KnobTalk voice indicator, a luminous spiral of turquoise and violet fluid on a dark background](vortex.gif)
+![The KnobTalk voice indicator, a reactive turquoise and violet ring on a dark background](ring.gif)
 
-The recording indicator floats above the active display without taking focus. A small OpenGL fluid simulation reacts to the microphone's volume and frequency bands. The renderer targets 60 FPS. The silent preview above uses a simulated audio envelope.
+The recording indicator floats above the active display without taking focus. A small OpenGL fluid simulation reacts to the microphone's volume and frequency bands. The ring expands and ripples as you speak, then fades for 0.88 seconds after the mic stops. The renderer targets 60 FPS. The silent preview above uses a simulated audio envelope.
 
 ## Quick start
 
@@ -62,7 +62,7 @@ Run the offline tests from a configured checkout. The tests use simulated edits 
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-The main entry point is `knobtalk.pyw`. Gesture handling lives in `gestures.py`, audio and recognition in `bleed.py`, `voice_gate.py`, `engine.py` and `live.py`, and spoken editing in `decide.py` and `verify.py`. The overlay uses `indicator.py`, `flow.frag` and `vortex.frag`.
+The main entry point is `knobtalk.pyw`. Gesture handling lives in `gestures.py`, audio and recognition in `bleed.py`, `voice_gate.py`, `engine.py` and `live.py`, and spoken editing in `decide.py` and `verify.py`. The overlay uses `indicator.py`, `flow.frag` and `ring.frag`.
 
 ## Removing KnobTalk
 
